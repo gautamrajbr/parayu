@@ -253,6 +253,8 @@ def provider(cfg, req):
     if isinstance(live, dict):
         cfg.live_provider = spec(req)
         cfg.live_visual_changes = live.get("visual_changes", False)
+        if cfg.live_visual_changes:
+            cfg.live_media_resolution = "high"  # the user chose to send pictures: small text must be readable
         cfg.live_semantic_turns = live.get("semantic_turns", False)
         if "silence_ms" in live:
             cfg.live_silence_ms = live["silence_ms"]

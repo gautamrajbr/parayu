@@ -35,6 +35,7 @@ from ..elements import NOT_ANSWERING_REASON
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
 from . import resolve
+from .early import first_command, same_step, scrolls
 from .resolve import (
     AX_POLL_S,
     Found,
@@ -86,6 +87,11 @@ WINDOWS_KEYS = """
 
 This is Windows, not a Mac. Never write cmd or the Dock, Finder or Spotlight.
 - To open an app, a folder or a link, act with one line: open "Notepad", open "Downloads", open "https://example.com". If open fails, press win, then type "the app name", then press enter.
+- For a new browser tab: with a browser in front, act with the one line press ctrl+t. With no browser in front, open "Google Chrome" (or the browser the user named) and do not press ctrl+t after it: its new window already shows a new tab. For a website, open its https link and make no tab first.
+- To search the web, act with the one line open "https://www.google.com/search?q=words+to+search" (YouTube: open "https://www.youtube.com/results?search_query=words"). Never open a browser and type the search step by step.
+- To close a tab, press ctrl+w; to close an app, press alt+f4. Only when the thing to close is in front: if it is not, bring it to the front first and check the new screen list. Close only what the user named, once. The app asks the user to approve it: wait for that.
+- In a code editor (Antigravity, VS Code, Cursor): ctrl+p opens a file by name, ctrl+shift+p the command palette, ctrl+shift+f searches the project. To run a terminal command, use the editor's own terminal: click in it when it is on screen, else press ctrl+backtick to show it, then type the exact command and press enter. The user approves commands before they run.
+- When a name or word was not heard clearly and the action could close, send, delete or run something, ask in a few words instead of guessing.
 - Shortcuts use ctrl: ctrl+c copy, ctrl+v paste, ctrl+n new, ctrl+s save, ctrl+w close a tab or document, ctrl+a select all.
 - alt+tab changes apps, alt+f4 closes a window, esc cancels, tab moves between fields.
 - Open apps are on the taskbar at the bottom; files are in File Explorer (press win+e)."""
@@ -884,6 +890,12 @@ QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not 
 # the call: a call of the same turn as one refused, queued with it or arriving
 # after its answer, still sees the count from before that refusal and is dropped.
 _DENIALS_AT_QUEUE: ContextVar[int | None] = ContextVar("denials_at_queue", default=None)
+# Set in the task that runs an early command (LiveAgent._early_run).
+_EARLY: ContextVar[bool] = ContextVar("live_early", default=False)
+EARLY_DONE = (
+    "[Already done] {line} ran while the user was still talking. It is part of their current request: "
+    "do not run it again, and do the rest of the request if there is any."
+)
 
 # Outcome words that mean the line did not run. They also appear inside text
 # the user asked to type, so only the outcome is inspected, never the command.
@@ -1006,6 +1018,7 @@ class LiveAgent:
     # went through) end Live with an error; a shorter failure (the provider's
     # socket being replaced) only drops what could not be sent.
     SEND_FAIL_S = 5.0
+    EARLY_PAUSE_S = 0.25  # a plain command that is all the user said so far waits this long for more words
 
     def __init__(
         self,
@@ -1108,6 +1121,12 @@ class LiveAgent:
         self._list_tried = False
         self.agent_text = ""
         self.user_text = ""
+        # Early commands (resolve.LIVE_EARLY): the words of the current
+        # utterance, and (utterance, line, when) of the one that ran for it.
+        self._early_heard: tuple[int, str] = (-1, "")
+        self._early: tuple[int, str, float] | None = None
+        self._early_tried = -1
+        self._early_task: asyncio.Task | None = None
         self.closed = False
         # Full-duplex models (gemini-live-duplex-1) send no `interrupted` and
         # cancel no tool calls: the agent does both when the user talks.
@@ -1642,6 +1661,8 @@ class LiveAgent:
                     await self._spoken_stop()
                 elif not ev.final and is_stop(heard) and (self._stop_check is None or self._stop_check.done()):
                     self._stop_check = asyncio.create_task(self._stop_if_still(self.user_inputs))
+                if resolve.LIVE_EARLY and ev.text.strip():
+                    self._early_words(ev)
         elif ev.kind == "transcript_out":
             if self.heard_stop:
                 return
@@ -1765,6 +1786,93 @@ class LiveAgent:
         await asyncio.sleep(self.STOP_SETTLE_S)
         if not self.closed and not self.heard_stop and self.user_inputs == utterance and is_stop(self.user_text):
             await self._spoken_stop()
+
+    def _early_words(self, ev: LiveEvent) -> None:
+        """More words of an utterance: run its first command now if it is a
+        plain one (early.py) and the user has moved on to the next, or in
+        EARLY_PAUSE_S if nothing more is said. At most one per utterance."""
+        utterance = self.user_inputs
+        before = self._early_heard[1] if self._early_heard[0] == utterance else ""
+        # A final transcript is the whole sentence, or only its last piece.
+        whole = ev.final and ev.text.strip().lower().startswith(before.strip().lower()[:12])
+        said = ev.text if whole else before + ev.text
+        self._early_heard = (utterance, said)
+        if self._early_tried == utterance:
+            return
+        if self._early_task is not None and not self._early_task.done():
+            self._early_task.cancel()  # still waiting for more words: here they are
+        s = self.s
+        if (
+            self.heard_stop
+            or getattr(s, "mode", None) != "drive"
+            or resolve_platform(getattr(s, "platform", None)) != "windows"
+            or getattr(self, "_called_inputs", -1) == utterance  # the model is on it
+        ):
+            return
+        front = getattr(s, "target_app", None) or (getattr(s, "state", None) or {}).get("frontmost_app")
+        line = first_command(said, front)
+        paused = line is None
+        if paused:
+            line = first_command(said, front, paused=True)
+        if line is None:
+            return
+        self._early_task = t = asyncio.create_task(self._early_run(utterance, line, paused))
+        self.tasks.add(t)  # a stop cancels it like a tool call
+        t.add_done_callback(self.tasks.discard)
+
+    async def _early_run(self, utterance: int, line: str, paused: bool) -> None:
+        if paused:
+            await asyncio.sleep(self.EARLY_PAUSE_S)
+        if (
+            self.closed
+            or self.heard_stop
+            or self.user_inputs != utterance
+            or getattr(self, "_called_inputs", -1) == utterance
+        ):
+            return
+        self._early_tried = utterance
+        self._early = (utterance, line, self.s.clock.now())
+        _EARLY.set(True)  # this task's own context
+        ok = False
+        try:
+            ok = (await self.tool_act([line])).get("ok") is True
+        except Exception as exc:  # noqa: BLE001 - the model still has the request
+            self.metrics.errors.append(f"early command: {exc}"[:200])
+        finally:
+            if not ok:
+                self._early = None  # not done: the model's own step may run
+        self.trace.append({"t": round(self.s.clock.now(), 3), "early": line, "ok": ok})
+        if not ok:
+            return
+        if paused:
+            self._called_inputs, self._called_t = utterance, self.s.clock.now()  # nothing left to nudge for
+        send = getattr(self.backend, "send_context", None)
+        if callable(send):
+            try:
+                await send(EARLY_DONE.format(line=line))
+            except Exception as exc:  # noqa: BLE001 - _after_early still drops the repeat
+                self.metrics.errors.append(f"early note: {exc}"[:200])
+
+    async def _after_early(self, lines: list[str]) -> list[str]:
+        """The model's act without its first line when that step already ran
+        early for this request."""
+        task = self._early_task
+        if task is not None and not task.done():
+            if self._early is None:
+                task.cancel()  # still waiting for a pause: the model was faster
+            else:
+                await asyncio.wait({task})
+        ran = self._early
+        if (
+            ran is None
+            or ran[0] != self.user_inputs
+            or self.s.clock.now() - ran[2] >= self.REPEAT_WINDOW_S
+            or not same_step(ran[1], lines[0])
+        ):
+            return lines
+        if scrolls(ran[1]):
+            self._early = None  # "scroll down twice" as two acts: only the first one ran
+        return lines[1:]
 
     async def _note_if_silent(self, utterance: int) -> None:
         """The service sent the words of a request and the model then sent
@@ -2365,6 +2473,10 @@ class LiveAgent:
             lines = [self._without_own_name(part) for l in lines for part in tidy_line(l)]
         if not lines:
             return {"ok": False, "error": "no lines"}
+        if getattr(self, "_early_task", None) is not None and not _EARLY.get():
+            asked, lines = lines, await self._after_early(lines)
+            if not lines:
+                return await self._repeated(tuple(asked))
         # Refuse an oversized batch before taking the turn or sending a line.
         # Running only its first lines and reporting success would make the
         # model retry the whole batch and repeat the part that already ran.
@@ -2838,7 +2950,7 @@ class LiveAgent:
         any reply audio within settle_s of their last words first waits out
         that quiet (SETTLE_EXTRA_S). False otherwise. Never on a model that
         decides turns itself, which may act while the user talks."""
-        if getattr(self, "duplex", False):
+        if getattr(self, "duplex", False) or _EARLY.get():  # an early command runs while the user talks
             return False
         clock = self.s.clock
         start = clock.now()

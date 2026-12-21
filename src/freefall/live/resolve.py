@@ -593,6 +593,13 @@ if os.environ.get("FREEFALL_LIVE_FRAMES_WITH_LIST", "").strip() == "1":
 LIVE_TIDY_LINES = True
 if os.environ.get("FREEFALL_LIVE_TIDY_LINES", "").strip() == "0":
     LIVE_TIDY_LINES = False
+# A plain, harmless first command ("open Chrome and ...") runs while the user
+# is still talking, without waiting for the service to end the turn. See
+# early.py for the commands. Drive mode on Windows only. Not yet measured.
+# FREEFALL_LIVE_EARLY=0 turns it off (read once, here).
+LIVE_EARLY = True
+if os.environ.get("FREEFALL_LIVE_EARLY", "").strip() == "0":
+    LIVE_EARLY = False
 _ADDRESS_NAME = re.compile(r"\baddress\b", re.I)
 _ADDRESS_VALUE = re.compile(r"^(?:[a-z][a-z0-9+.-]*://|[a-z]:[/\\]|www\.|[\w-]+(?:\.[\w-]+)+(?:[/:?#]|$))", re.I)
 
