@@ -1,0 +1,251 @@
+"""What a push-to-talk recording asks for, before anything is planned.
+
+  heard_speech(pcm, rate)   False for silence: nothing is transcribed (or sent
+                            to a cloud speech service) for a recording without
+                            a single loud enough moment
+  clean_transcript(text)    drops the non-speech tags speech-to-text writes for
+                            noise ("[BLANK_AUDIO]", "(coughing)", "[gunshot]", "♪")
+  is_stop(text)             True when the whole utterance is a stop word
+                            ("stop", "arrête", "توقف" ...): the session stops
+                            the running task instead of starting a new one
+
+Stop words are whole utterances only, so "stop the timer" stays a task. They
+can repeat any number of times ("stop! stop! stop it!").
+"""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+
+from .vad import rms_dbfs
+
+# Quieter than this in every 30 ms window: digital or near silence. Far below
+# speech from any microphone (about -40 to -15 dBFS), so a quiet speaker
+# still gets through; a noisy room does too and is left to the transcript check.
+SILENCE_DBFS = -55.0
+_WINDOW_S = 0.03
+
+
+def heard_speech(pcm: bytes, rate: int) -> bool:
+    step = max(2, int(rate * _WINDOW_S) * 2)
+    return any(rms_dbfs(pcm[i : i + step]) > SILENCE_DBFS for i in range(0, len(pcm), step))
+
+
+# A recognizer writes what it did not hear as words in brackets: [BLANK_AUDIO],
+# [ Silence ], (coughs), (upbeat music), *laughs*, ♪ ... ♪, and the fullwidth
+# brackets Japanese and Chinese engines use.
+_TAGS = re.compile(r"[\[\(（［【][^\]\)）］】]*[\]\)）］】]|\*[^*]*\*|[♪♫]+")
+
+# The words those annotations are made of. Everything else in brackets is
+# something the user said: "search for (2024) revenue" and "translate (hello)"
+# used to lose the bracketed part, which changes the request the planner gets.
+# A group is dropped only when it names non-speech, and a group with a digit
+# ("(2)", "(2024)") is kept whatever else it says. Anything this list does not
+# know is kept: an annotation the planner reads is noise it can ignore, a word
+# dropped here is a word the user said.
+_TAG_WORDS = frozenset(
+    {
+        "blank",
+        "audio",
+        "silence",
+        "silent",
+        "pause",
+        "noise",
+        "noises",
+        "music",
+        "laughs",
+        "laughing",
+        "laughter",
+        "cough",
+        "coughs",
+        "coughing",
+        "sigh",
+        "sighs",
+        "sighing",
+        "applause",
+        "clapping",
+        "claps",
+        "beep",
+        "beeps",
+        "static",
+        "gunshot",
+        "gunshots",
+        "rustling",
+        "shuffling",
+        "unintelligible",
+        "inaudible",
+        "indistinct",
+        "mumbling",
+        "humming",
+        "singing",
+        "breathing",
+        "typing",
+        "ringing",
+        "barking",
+        # the fullwidth forms (the same tags in Japanese and Chinese engines)
+        "音楽",
+        "雑音",
+        "拍手",
+        "無音",
+        "咳",
+        "笑い",
+    }
+)
+_WORD = re.compile(r"[^\W_]+")  # a word, and BLANK_AUDIO as two
+
+
+def _drop_tag(m: re.Match) -> str:
+    """What a bracketed group becomes: " " when it is an annotation, else itself."""
+    text = m.group(0)
+    words = _WORD.findall(text)
+    if not words or any(ch.isdigit() for ch in text):
+        return " " if not words else text
+    return " " if any(w.lower() in _TAG_WORDS for w in words) else text
+
+
+def clean_transcript(text: str) -> str:
+    """The spoken words only; "" when the transcript holds nothing but noise tags."""
+    words = _TAGS.sub(_drop_tag, text or "")
+    if not any(unicodedata.category(ch)[0] in "LN" for ch in words):
+        return ""
+    return " ".join(words.split())
+
+
+def _norm(text: str) -> str:
+    """Lower case, no punctuation except ' and -, no combining marks (Arabic
+    short vowels, decomposed accents), single spaces."""
+    s = unicodedata.normalize("NFD", text.replace("’", "'").lower())
+    s = "".join(
+        " " if unicodedata.category(ch)[0] == "P" and ch not in "'-" else ch
+        for ch in s
+        if unicodedata.category(ch) != "Mn"
+    )
+    return " ".join(s.split()).strip(" '-")
+
+
+_STOP_WORDS = {
+    # English
+    "stop",
+    "stop it",
+    "stop now",
+    "stop that",
+    "stop stop",
+    "cancel",
+    "cancel that",
+    "cancel it",
+    "abort",
+    "halt",
+    "never mind",
+    "nevermind",
+    "freeze",
+    # French
+    "arrête",
+    "arrete",
+    "arrêtez",
+    "arretez",
+    "arrête-toi",
+    "arrête toi",
+    "arrête ça",
+    "stoppe",
+    "annule",
+    "annuler",
+    # Spanish, Portuguese
+    "para",
+    "pare",
+    "detente",
+    "alto",
+    "cancela",
+    "basta",
+    "parar",
+    # German
+    "stopp",
+    "abbrechen",
+    "aufhören",
+    "hör auf",
+    # Arabic (with and without the article and hamza forms)
+    "توقف",
+    "وقف",
+    "قف",
+    "أوقف",
+    "اوقف",
+    "كفى",
+    "إلغاء",
+    "الغاء",
+    "ألغ",
+    "الغ",
+    # Persian (توقف above is shared with Arabic)
+    "ایست",
+    "بایست",
+    "توقف کن",
+    "متوقف کن",
+    "لغو",
+    "لغو کن",
+    "بس کن",
+    "نگه دار",
+    "نگه‌دار",
+    # Hindi, Chinese, Japanese, Korean, Russian
+    "रुको",
+    "बंद करो",
+    "रुक जाओ",
+    "停",
+    "停止",
+    "停下",
+    "停一下",
+    "停一停",
+    "先停一下",
+    "停下来",
+    "停下來",
+    # Mandarin usually joins “please” to the verb without a space.
+    "请停止",
+    "請停止",
+    "请停一下",
+    "請停一下",
+    "别动",
+    "別動",
+    "取消",
+    "止めて",
+    "やめて",
+    "ストップ",
+    "止まれ",
+    "멈춰",
+    "그만",
+    "정지",
+    "стоп",
+    "остановись",
+    "хватит",
+    "отмена",
+}
+_STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
+_STOP_MAX_WORDS = max(len(w.split()) for w in _STOP_WORDS)
+_POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك|لطفا"
+_LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
+_TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
+
+# A Chinese or Japanese transcript can omit either pause in a repeated
+# stop. Keep these whole utterances out of the list of repeatable words.
+_JOINED_STOPS = {
+    form
+    for word in _STOP_WORDS
+    if re.fullmatch(r"[\u3040-\u30ff\u4e00-\u9fff]+", word)
+    for form in (word * 2, word * 3, f"{word} {word * 2}", f"{word * 2} {word}")
+}
+
+
+def is_stop(text: str) -> bool:
+    s = _norm(clean_transcript(text))
+    if s in _JOINED_STOPS:
+        return True
+    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    # One stop phrase, or several in a row: people repeat themselves when the
+    # agent does the wrong thing ("stop stop stop stop", "stop it! stop it!").
+    # Every word must belong to a stop phrase, so "stop stop the music" is a task.
+    words = s.split()
+    ends = {0}  # word counts from the start that are stop phrases only
+    for end in range(1, len(words) + 1):
+        if any(
+            end - n in ends and " ".join(words[end - n : end]) in _STOP_WORDS
+            for n in range(1, min(end, _STOP_MAX_WORDS) + 1)
+        ):
+            ends.add(end)
+    return bool(words) and len(words) in ends

@@ -1,0 +1,145 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+
+// Pause on takeover (issue 2) and the single-use review of one sensitive action (issue 1).
+partial class Desktop {
+    // The worker's events for pause and review (see the control protocol in pc/ARCHITECTURE.md).
+    void Init_Session(){
+        Ui.Role(PauseTask,Ui.RoleSecondary);
+        On("completed",e=>{completed=(e.Text+"\n"+completed);completed=completed.Substring(0,Math.Min(750,completed.Length));});
+        On("paused",e=>{if(liveOn)return;paused=true;StopWorker();});   // Live goes on; Mute and Stop are its controls
+        On("review",e=>ReviewAction(runScope,e.Text,(string)e.Data["id"],(System.Collections.IList)e.Data["region"],ReviewDestination(e.Data)));
+        On("dismiss",e=>{if(challenge==(string)e.Data["id"])DismissReview();});
+        PauseTask.Click+=delegate{PauseOrResume();};
+    }
+    // The shared app of the running task, for the review window.
+    string runScope="";
+    bool paused;
+    string completed="";
+    Button barPause;
+    void PauseOrResume(){
+        if(paused){
+            if(Busy)return;
+            if(cfg.Vendor==7 && completed.Length>0){
+                Stop();Add("Result","The local command already completed.");return;
+            }
+            ResumeTask();
+        }else if(Busy && !cancelled && !liveOn && !liveRunActive){
+            paused=true;StopWorker();
+        }
+    }
+    async void ResumeTask(){
+        try{await Run(true);}catch(Exception ex){Add("Issue",ex.Message);}
+    }
+    void PauseState(){
+        // Never resume a playbook step as an ordinary command without its role check.
+        if(replaying && paused && !Busy){abortPlaybook=true;paused=false;cancelled=true;}
+        string label=paused && Busy?"Pausing":paused?"Resume":"Pause";
+        PauseTask.Content=label;
+        PauseTask.Visibility=Show((paused || Busy) && Acting(mode) && !liveOn && !liveRunActive);
+        PauseTask.IsEnabled=!Busy || !cancelled;
+        PauseTask.ToolTip=paused?"Continue the paused task":"Pause and stop screen sharing";
+        if(barPause!=null){
+            barPause.Content=label;
+            barPause.Visibility=PauseTask.Visibility;
+            barPause.IsEnabled=PauseTask.IsEnabled;
+        }
+        if(paused && !Busy){
+            pausedKeys.Start();
+            cancelled=failed=finished=false;
+            Status.Text="Screen sharing stopped";
+            response=String.IsNullOrEmpty(Prompt.Text)?"Resume from the current screen or stop here.":
+                "Resume continues the original task. Your unsent draft stays here.";
+            Add("Paused",response);
+        }
+        if(!Busy){
+            Clear.IsEnabled=Settings.IsEnabled=Provider.IsEnabled=Options.IsEnabled=Prompt.IsEnabled=Mic.IsEnabled=SendTask.IsEnabled=!paused;
+            if(!paused)SetMode(mode);
+        }
+        // Paused: Go stays Stop (it discards the paused task) in the signal colour (App.cs ShowHome).
+        ShowHome();
+        UpdateFloat();
+    }
+    Window actionReview;
+    string challenge;
+    // The worker declines a review nobody answers after this long (freefall_pc/features/review.py, ANSWER_S).
+    const int ReviewSeconds=45;
+    // The review's heading: the step (the first line of what the worker sent) as a question,
+    // "Send draft?". What follows that line (the visible fields) stays under the heading.
+    static string ReviewQuestion(string description,out string rest){
+        var lines=(description??"").Replace("\r","").Split('\n');
+        string step=lines[0].Trim().TrimEnd('.','?',':');
+        rest=String.Join("\n",lines.Skip(1)).Trim();
+        if(step.Length==0)return "Allow this step?";
+        return Char.ToUpperInvariant(step[0])+step.Substring(1)+"?";
+    }
+    void DismissReview(){
+        var w=actionReview;
+        actionReview=null;challenge=null;reviewing=false;
+        if(w!=null)w.Close();
+    }
+    void Decide(bool allow){
+        string id=challenge;
+        DismissReview();
+        if(id==null || !Busy || cancelled)return;
+        // One control line on the worker's own stdin pipe: {"op":"review","id":...,"approve":...}.
+        if(!Send("review",new Dictionary<string,object>{{"id",id},{"approve",allow}}))Stop();
+    }
+    void ReviewAction(string scope,string description,string id,System.Collections.IList region,string destination=null){
+        if(actionReview!=null){Stop();return;}
+        Silence();ClearMark();reviewing=true;challenge=id;
+        // In Drive and Live the review never takes focus from the app being driven (features/Live.cs):
+        // it shows without activating, and a click on it does not activate it, so after the
+        // decision the keys still go to that app.
+        bool takesFocus=ReviewTakesFocus;
+        var w=actionReview=new Window{Title="Review one action",Width=Theme.ReviewWidth,SizeToContent=SizeToContent.Height,ShowActivated=takesFocus,
+            Topmost=true,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterScreen,UseLayoutRounding=true};
+        Ui.Paint(w,Window.BackgroundProperty,Token.Ground);Ui.Paint(w,Window.ForegroundProperty,Token.Ink);
+        w.SetResourceReference(Window.FontFamilyProperty,"FontSans");w.FontSize=Theme.SizeBody;
+        // Kept out of screen capture like the companion bubble: the brain's
+        // stale-plan check must not see the review as a change in the app.
+        // The self-test's -review.png is rendered from the visual tree, not captured.
+        w.SourceInitialized+=delegate{
+            Chrome(w);
+            var hw=new System.Windows.Interop.WindowInteropHelper(w).Handle;
+            SetWindowDisplayAffinity(hw,0x11);
+            if(!takesFocus)SetWindowLong(hw,-20,GetWindowLong(hw,-20)|0x08000000);
+        };
+        var stack=new StackPanel{Margin=Theme.WindowPad};
+        string details;
+        var heading=Ui.Text(ReviewQuestion(description,out details),Theme.SayLarge,Token.Ink);
+        heading.TextWrapping=TextWrapping.Wrap;heading.TextTrimming=TextTrimming.None;
+        stack.Children.Add(heading);
+        // The app as a fact line under the heading, as in the approval dialog; the step itself in Say.
+        var where=Ui.FactLine(scope);where.TextTrimming=TextTrimming.None;where.Margin=Theme.NoteGap;
+        stack.Children.Add(where);
+        if(!String.IsNullOrEmpty(destination)){
+            var to=Ui.Text(destination,Theme.BodyStrong,Token.Ink);to.TextWrapping=TextWrapping.Wrap;to.TextTrimming=TextTrimming.None;to.Margin=Theme.NoteGap;
+            stack.Children.Add(to);
+        }
+        var what=Ui.Text(details,Theme.Say,Token.Ink);what.TextWrapping=TextWrapping.Wrap;what.TextTrimming=TextTrimming.None;
+        stack.Children.Add(new ScrollViewer{MaxHeight=Theme.ReviewMax,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Content=what,Margin=Theme.Above,
+            Visibility=Show(details.Length>0)});
+        var note=Ui.Text("Check the destination and contents in the app. If you do nothing, this is declined in "+ReviewSeconds+" seconds.",Theme.Body,Token.InkSoft);
+        note.TextWrapping=TextWrapping.Wrap;note.TextTrimming=TextTrimming.None;note.Margin=Theme.Above;
+        stack.Children.Add(note);
+        var why=Ui.Note("");why.Visibility=Visibility.Collapsed;stack.Children.Add(why);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=Theme.ActionsRow};
+        var stop=Ui.Secondary("Stop task","Stop task",Stop);Ui.Paint(stop,Control.ForegroundProperty,Token.Signal);stop.Margin=Theme.After;
+        var no=Ui.Secondary("Decline","Decline",delegate{Decide(false);});no.Margin=Theme.After;
+        var yes=Ui.Primary("Allow once","Allow once",delegate{Decide(true);});
+        buttons.Children.Add(stop);buttons.Children.Add(no);buttons.Children.Add(yes);
+        stack.Children.Add(buttons);w.Content=stack;
+        w.Loaded+=delegate{
+            if(takesFocus)no.Focus();
+            // Beside the app, or beside Jump Master's own window when it cannot be (pc/features/ReviewFallback.cs).
+            PlaceReview(w,region,why,scope);
+        };
+        w.PreviewKeyDown+=(s,e)=>{if(e.Key==System.Windows.Input.Key.Escape){e.Handled=true;Decide(false);}};
+        w.Closed+=delegate{if(actionReview==w){actionReview=null;Decide(false);}};
+        w.Show();
+    }
+}

@@ -1,0 +1,182 @@
+// Whether what a desk reported is on the page it named as its source (pc/DESKS.md).
+// No model has a say in it: the page's text is read by the desk's own browser before it
+// closes, and each reported value is looked for in that text as it was written. It says
+// what is on the page, not what is true, and it cannot judge a bare yes or no.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+
+static class DeskProof {
+    public const int PageChars=600000;   // the most of a page's text that is read
+    public const int WaitMs=6000;        // the longest a page gets to come back
+    // The script that reads a page's text: the page's own, then what the page shows from inside
+    // its open shadow roots and its frames of the same site, as the text a desk's model is
+    // given has all three. A frame of another site cannot be read from the page and is left out.
+    public static readonly string ReadText="(function(){var most="+PageChars+",text=document.body?document.body.innerText+'\\n':'';"+
+        "function read(root,deep){if(deep>8)return;var all=root.querySelectorAll('*');"+
+        "for(var i=0;i<all.length&&text.length<most;i++){var el=all[i],shadow=el.shadowRoot,inner=null;"+
+        "if(shadow){for(var k=0;k<shadow.children.length;k++){var c=shadow.children[k];if(c.tagName!=='STYLE'&&c.tagName!=='SCRIPT'&&c.tagName!=='TEMPLATE')text+=(c.innerText||'')+'\\n';}read(shadow,deep+1);}"+
+        "else if(el.tagName==='IFRAME'||el.tagName==='FRAME'){try{inner=el.contentDocument;}catch(e){}if(inner&&inner.body){text+=inner.body.innerText+'\\n';read(inner,deep+1);}}}}"+
+        "read(document,0);return text.slice(0,most);})()";
+    public const string NotOpenedWords="Its source is not a page this desk had open";
+    public static string FoundWords(int values){return values==1?"1 value found on its source page":values+" values found on its source page";}
+    public static string MissingWords(IEnumerable<string> names){return "Not on its source page as written: "+String.Join(", ",names);}
+
+    // Words that say nothing a page could confirm.
+    static readonly string[] Small={"the","and","for","with","from","per","each","about","around","over","under","than","that","this","its","are","was",
+        "yes","not","none","true","false","found","unknown"};
+
+    static bool Groups(string text,int at){
+        // Exactly three digits follow, as after the comma of 10,639,726.
+        int n=0;
+        while(at+n<text.Length && Char.IsDigit(text[at+n]))n++;
+        return n==3;
+    }
+    // A comma that is a decimal mark, as in 12,50: one or two digits follow, and it is not one
+    // of a list's ("8,10,12"). Two numbers listed with a comma and no space read as one
+    // amount, which names a value as missing sooner than it finds one that is not there.
+    static bool DecimalMark(string text,int at){
+        int n=0;
+        while(at+1+n<text.Length && Char.IsDigit(text[at+1+n]))n++;
+        if(n<1 || n>2)return false;
+        int after=at+1+n, before=at-1;
+        if(after+1<text.Length && text[after]==',' && Char.IsDigit(text[after+1]))return false;
+        while(before>=0 && Char.IsDigit(text[before]))before--;
+        return !(before>0 && text[before]==',' && Char.IsDigit(text[before-1]));
+    }
+    // Signs that stay with their number.
+    const string Money="$\u20AC\u00A3\u00A5\u20B9";
+    static bool Sign(char c){return c=='%' || Money.IndexOf(c)>=0;}
+    // Text as it is compared: lower case, every mark a space, and a number's digits together:
+    // "10,639,726" is 10639726, "10.6" stays 10.6 and "12,50" is 12.50. A currency or per cent
+    // sign stays with its number however the two are spaced ("$12", "$ 12", "12 %"), and a word
+    // written against a number is a word of its own ("$5USD" is $5 usd).
+    public static string Flat(string text){
+        text=text??"";
+        var b=new StringBuilder(text.Length);
+        for(int i=0;i<text.Length;i++){
+            char c=text[i];
+            char last=b.Length>0?b[b.Length-1]:' ';
+            // Keep a loss distinct from a gain. The dash in 10-12 is a range.
+            if((c=='-' || c=='\u2212' || c=='+') && (i==0 || !Char.IsLetterOrDigit(text[i-1]))){
+                int n=i+1;
+                while(n<text.Length && (text[n]==' ' || text[n]=='\u00A0'))n++;
+                char currency=n<text.Length && Money.IndexOf(text[n])>=0?text[n]:'\0';
+                if(currency!='\0')n++;
+                while(n<text.Length && (text[n]==' ' || text[n]=='\u00A0'))n++;
+                if(n<text.Length && Char.IsDigit(text[n])){
+                    if(last!=' ')b.Append(' ');
+                    if(c!='+')b.Append('-');
+                    if(currency!='\0')b.Append(currency);
+                    i=n-1;continue;
+                }
+            }
+            if(Char.IsLetterOrDigit(c)){
+                if(last!=' ' && ((Char.IsLetter(c) && !Char.IsLetter(last)) || (Char.IsDigit(c) && last=='%')))b.Append(' ');
+                b.Append(Char.ToLowerInvariant(c));continue;
+            }
+            bool between=i>0 && i+1<text.Length && Char.IsDigit(text[i-1]) && Char.IsDigit(text[i+1]);
+            if(between && (c=='.' || (c==',' && DecimalMark(text,i)))){b.Append('.');continue;}
+            if(between && (c==',' || c=='\u00A0' || c=='\u202F' || c=='\u2009') && Groups(text,i+1))continue;
+            if(Money.IndexOf(c)>=0){
+                // Before its number: "$12", or "$" and "12" on two lines of a price tag.
+                int next=i+1;
+                while(next<text.Length && Char.IsWhiteSpace(text[next]))next++;
+                if(next+1<text.Length && (text[next]=='-' || text[next]=='\u2212') && Char.IsDigit(text[next+1])){
+                    if(last!=' ')b.Append(' ');
+                    b.Append('-').Append(c);i=next;continue;
+                }
+                if(next<text.Length && Char.IsDigit(text[next])){
+                    if(last!=' ')b.Append(' ');
+                    b.Append(c);i=next-1;continue;
+                }
+            }
+            if(Sign(c)){
+                // After its number: "20%", "12 %".
+                if(last==' ' && b.Length>1 && Char.IsDigit(b[b.Length-2])){b.Length--;last=b[b.Length-1];}
+                if(Char.IsDigit(last)){b.Append(c);continue;}
+            }
+            if(last!=' ')b.Append(' ');
+        }
+        return b.ToString().Trim();
+    }
+    // Flat text with the signs taken off its numbers.
+    static string Bare(string flat){
+        if(flat.IndexOf('%')<0 && flat.IndexOfAny(Money.ToCharArray())<0)return flat;
+        var b=new StringBuilder(flat.Length);
+        foreach(char c in flat)if(!Sign(c))b.Append(c);
+        return b.ToString();
+    }
+    // Whether a reported value is in a page's text (given as Flat, with a space at each end):
+    // the value as a whole; or, when it holds numbers, every one of them (the words around a
+    // number are the model's own: "$12 per user per month" for a page's "$12 user / mo"); or,
+    // when it holds none, every word of it that says something. An amount given with a sign
+    // ("$15", "20%") is found only with that sign; a number given bare is found with or
+    // without one. null when there is nothing to look for: an empty value, "not found", a bare
+    // yes or no.
+    public static bool? OnPage(string value,string page){
+        string v=Flat(value);
+        var words=v.Split(' ').Where(w=>w.Any(Char.IsDigit) || (w.Length>=3 && !Small.Contains(w))).Distinct().ToArray();
+        if(words.Length==0)return null;
+        string bare=Bare(page);
+        Func<string,bool> on=w=>(w.Any(Sign)?page:bare).IndexOf(" "+w+" ",StringComparison.Ordinal)>=0;
+        if(on(v))return true;
+        var numbers=words.Where(w=>w.Any(Char.IsDigit)).ToArray();
+        return (numbers.Length>0?numbers:words).All(on);
+    }
+    // What to say of a row whose source page was read. null when no value could be looked for.
+    public static string Words(string[] names,string[] cells,string pageText){
+        string page=" "+Flat(pageText)+" ";
+        var missing=new List<string>();
+        int found=0;
+        for(int i=0;i<names.Length && i<cells.Length;i++){
+            bool? on=OnPage(cells[i],page);
+            if(on==true)found++;
+            else if(on==false)missing.Add(names[i]);
+        }
+        return missing.Count>0?MissingWords(missing):found>0?FoundWords(found):null;
+    }
+    // The web address in a Source cell, as written. "" when there is none.
+    public static string Link(string source){
+        foreach(var part in (source??"").Split(new[]{' ','\t','\n','\r'},StringSplitOptions.RemoveEmptyEntries)){
+            string word=part.TrimStart('<','(','[','"','\'').TrimEnd('>',']','"','\'','.',',',';');
+            // A closing bracket belongs to the sentence unless the address opened one: .../Mercury_(planet)
+            while(word.EndsWith(")",StringComparison.Ordinal) && word.Count(c=>c==')')>word.Count(c=>c=='('))word=word.Substring(0,word.Length-1).TrimEnd('.',',',';');
+            Uri u;
+            if(Uri.TryCreate(word,UriKind.Absolute,out u) && (u.Scheme=="http" || u.Scheme=="https"))return word;
+        }
+        return "";
+    }
+    // An address as two are compared: the same page whether written with http or https, with
+    // or without www, a closing slash or a place on the page. "" when it is not a web address.
+    public static string Address(string url){
+        Uri u;
+        if(!Uri.TryCreate(Link(url),UriKind.Absolute,out u))return "";
+        string host=u.Host.ToLowerInvariant();
+        if(host.StartsWith("www.",StringComparison.Ordinal))host=host.Substring(4);
+        return host+(u.IsDefaultPort?"":":"+u.Port)+Spelled(u.AbsolutePath).TrimEnd('/')+Spelled(u.Query);
+    }
+    // A path or a query in its one spelling: a letter, a digit or one of - . _ ~ is written
+    // plain, a letter beyond ASCII is escaped, and every other escaped byte stays escaped, so
+    // "%26" in one address is never the "&" of another.
+    static string Spelled(string part){
+        var b=new StringBuilder(part.Length);
+        for(int i=0;i<part.Length;i++){
+            char c=part[i];
+            if(c=='%' && i+2<part.Length && Uri.IsHexDigit(part[i+1]) && Uri.IsHexDigit(part[i+2])){
+                int v=Uri.FromHex(part[i+1])*16+Uri.FromHex(part[i+2]);
+                bool plain=v<128 && (Char.IsLetterOrDigit((char)v) || "-._~".IndexOf((char)v)>=0);
+                b.Append(plain?((char)v).ToString():"%"+v.ToString("X2"));
+                i+=2;
+            }
+            else if(c<128)b.Append(c);
+            else{
+                int n=Char.IsHighSurrogate(c) && i+1<part.Length?2:1;
+                foreach(byte x in Encoding.UTF8.GetBytes(part.Substring(i,n)))b.Append('%').Append(x.ToString("X2"));
+                i+=n-1;
+            }
+        }
+        return b.ToString();
+    }
+}

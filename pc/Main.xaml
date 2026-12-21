@@ -1,0 +1,377 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Jump Master" Background="{DynamicResource Ground}" Foreground="{DynamicResource Ink}" FontFamily="{DynamicResource FontSans}" FontSize="{DynamicResource SizeBody}"
+ Width="736" Height="510" MinWidth="640" MinHeight="510" WindowStartupLocation="CenterScreen" UseLayoutRounding="True">
+ <!-- Colours, fonts, sizes and radii come from pc/Theme.cs (Theme.Install puts them in the application
+      resources before this loads). These styles are copied to the application resources at startup,
+      so the companion, dialogs, menus, tooltips and marks use them too. -->
+ <Window.Resources>
+  <!-- The keyboard focus ring, the same on every control. -->
+  <Style x:Key="Focus">
+   <Setter Property="Control.Template"><Setter.Value><ControlTemplate>
+    <Border BorderBrush="{DynamicResource Ink}" BorderThickness="{DynamicResource FocusLine}" CornerRadius="{DynamicResource RadiusControl}" Margin="{DynamicResource FocusGap}"/>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Line}"/><Setter Property="BorderThickness" Value="{DynamicResource NoBorder}"/>
+   <Setter Property="Padding" Value="{DynamicResource ButtonPad}"/><Setter Property="MinHeight" Value="{DynamicResource ControlHeight}"/>
+   <Setter Property="HorizontalContentAlignment" Value="Center"/>
+   <Setter Property="FocusVisualStyle" Value="{DynamicResource Focus}"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Grid>
+     <Border x:Name="bg" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource RadiusControl}"/>
+     <Border x:Name="wash" Background="{DynamicResource Ink}" CornerRadius="{DynamicResource RadiusControl}" Opacity="0"/>
+     <ContentPresenter x:Name="content" Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="wash" Property="Opacity" Value=".08"/><Setter TargetName="bg" Property="Opacity" Value=".88"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="wash" Property="Opacity" Value=".16"/><Setter TargetName="bg" Property="Opacity" Value=".76"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="content" Property="TextElement.Foreground" Value="{DynamicResource InkFaint}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TextBox">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Raised}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Edge}"/><Setter Property="BorderThickness" Value="{DynamicResource Hairline}"/>
+   <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/><Setter Property="SelectionBrush" Value="{DynamicResource InkSoft}"/>
+   <Setter Property="Padding" Value="{DynamicResource FieldPad}"/><Setter Property="MinHeight" Value="{DynamicResource ControlHeight}"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+    <Border x:Name="frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource RadiusControl}">
+     <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource InkFaint}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="PasswordBox">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Raised}"/>
+   <Setter Property="BorderBrush" Value="{DynamicResource Edge}"/><Setter Property="BorderThickness" Value="{DynamicResource Hairline}"/>
+   <Setter Property="CaretBrush" Value="{DynamicResource Ink}"/><Setter Property="SelectionBrush" Value="{DynamicResource InkSoft}"/>
+   <Setter Property="Padding" Value="{DynamicResource FieldPad}"/><Setter Property="MinHeight" Value="{DynamicResource ControlHeight}"/>
+   <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="PasswordBox">
+    <Border x:Name="frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{DynamicResource RadiusControl}">
+     <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Focusable="False" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Hidden"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="frame" Property="Background" Value="{DynamicResource Ground}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FocusVisualStyle" Value="{DynamicResource Focus}"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="CheckBox">
+    <DockPanel Background="Transparent">
+     <Border x:Name="box" Width="{DynamicResource CheckSize}" Height="{DynamicResource CheckSize}" VerticalAlignment="Center" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource InkSoft}" BorderThickness="{DynamicResource Hairline}" CornerRadius="{DynamicResource RadiusCheck}">
+      <TextBlock x:Name="tick" Text="&#xE73E;" FontFamily="{DynamicResource FontGlyphs}" FontSize="{DynamicResource SizeTick}" Foreground="{DynamicResource Ground}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden"/>
+     </Border>
+     <ContentPresenter Margin="{DynamicResource CheckGap}" VerticalAlignment="Center"/>
+    </DockPanel>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="box" Property="Background" Value="{DynamicResource Ink}"/><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Ink}"/><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="box" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <!-- A heading that opens a block: the words in Ink, a plain chevron, no circle. -->
+  <Style TargetType="Expander">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
+    <DockPanel>
+     <ToggleButton x:Name="head" DockPanel.Dock="Top" HorizontalAlignment="Left" MinHeight="{DynamicResource ControlHeight}" Cursor="Hand"
+      Foreground="{TemplateBinding Foreground}" FocusVisualStyle="{DynamicResource Focus}"
+      Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+      IsChecked="{Binding IsExpanded,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}">
+      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
+       <StackPanel Orientation="Horizontal" Background="Transparent">
+        <TextBlock x:Name="chevron" Text="&#xE76C;" FontFamily="{DynamicResource FontGlyphs}" FontSize="{DynamicResource SizeTick}" Foreground="{DynamicResource InkSoft}" Margin="{DynamicResource After}" VerticalAlignment="Center"/>
+        <ContentPresenter VerticalAlignment="Center"/>
+       </StackPanel>
+       <ControlTemplate.Triggers>
+        <Trigger Property="IsChecked" Value="True"><Setter TargetName="chevron" Property="Text" Value="&#xE70D;"/></Trigger>
+       </ControlTemplate.Triggers>
+      </ControlTemplate></ToggleButton.Template>
+     </ToggleButton>
+     <ContentPresenter x:Name="body" Visibility="Collapsed" Margin="{DynamicResource NoteGap}"/>
+    </DockPanel>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsExpanded" Value="True"><Setter TargetName="body" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="head" Property="Foreground" Value="{DynamicResource InkFaint}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ComboBoxItem">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="{DynamicResource MenuItemPad}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem">
+    <Border x:Name="bg" Background="Transparent" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsSelected" Value="True"><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+     <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="bg" Property="Background" Value="{DynamicResource Line}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ComboBox">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Height" Value="{DynamicResource ControlHeight}"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
+    <Grid>
+     <Border x:Name="frame" Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Edge}" BorderThickness="{DynamicResource Hairline}" CornerRadius="{DynamicResource RadiusControl}"/>
+     <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}">
+      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton"><Border Background="Transparent"><TextBlock Text="&#xE70D;" FontFamily="{DynamicResource FontGlyphs}" FontSize="{DynamicResource SizeTick}" Margin="{DynamicResource MenuItemPad}" Foreground="{DynamicResource InkSoft}" HorizontalAlignment="Right" VerticalAlignment="Center"/></Border></ControlTemplate></ToggleButton.Template>
+     </ToggleButton>
+     <TextBlock x:Name="text" Margin="{DynamicResource MenuItemPad}" VerticalAlignment="Center" IsHitTestVisible="False" TextTrimming="CharacterEllipsis" Text="{Binding SelectedItem,RelativeSource={RelativeSource TemplatedParent}}"/>
+     <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
+      <Border Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="{DynamicResource Hairline}" Padding="{DynamicResource MenuPad}" CornerRadius="{DynamicResource RadiusSurface}" MinWidth="{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="{DynamicResource MenuMax}">
+       <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter/></ScrollViewer>
+      </Border>
+     </Popup>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="frame" Property="BorderBrush" Value="{DynamicResource InkSoft}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="text" Property="Foreground" Value="{DynamicResource InkFaint}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ContextMenu">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FontFamily" Value="{DynamicResource FontSans}"/>
+   <Setter Property="FontSize" Value="{DynamicResource SizeBody}"/><Setter Property="HasDropShadow" Value="False"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
+    <Border Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="{DynamicResource Hairline}" CornerRadius="{DynamicResource RadiusSurface}" Padding="{DynamicResource MenuPad}">
+     <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/></ScrollViewer>
+    </Border>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="MenuItem">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="{DynamicResource MenuItemPad}"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+    <Border x:Name="bg" Background="Transparent" Padding="{TemplateBinding Padding}">
+     <DockPanel>
+      <TextBlock x:Name="tick" DockPanel.Dock="Left" Text="&#xE73E;" FontFamily="{DynamicResource FontGlyphs}" FontSize="{DynamicResource SizeTick}" Width="{DynamicResource S6}" VerticalAlignment="Center" Visibility="Hidden"/>
+      <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+     </DockPanel>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="bg" Property="Background" Value="{DynamicResource Line}"/></Trigger>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="tick" Property="Visibility" Value="Visible"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Foreground" Value="{DynamicResource InkFaint}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ToolTip">
+   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FontFamily" Value="{DynamicResource FontSans}"/>
+   <Setter Property="FontSize" Value="{DynamicResource SizeSmall}"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="HasDropShadow" Value="False"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
+    <Border Background="{DynamicResource Raised}" BorderBrush="{DynamicResource Line}" BorderThickness="{DynamicResource Hairline}" CornerRadius="{DynamicResource RadiusControl}" Padding="{DynamicResource TipPad}"><ContentPresenter/></Border>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="{DynamicResource ScrollWidth}"/><Setter Property="MinWidth" Value="{DynamicResource ScrollWidth}"/>
+   <Setter Property="Background" Value="Transparent"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+    <Track x:Name="PART_Track" IsDirectionReversed="True">
+     <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+     <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+      <Border Background="Transparent"><Border x:Name="Grip" Background="{DynamicResource InkFaint}" CornerRadius="{DynamicResource RadiusControl}" Margin="{DynamicResource ScrollThumb}"/></Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Grip" Property="Background" Value="{DynamicResource Ink}"/></Trigger>
+       <Trigger Property="IsDragging" Value="True"><Setter TargetName="Grip" Property="Background" Value="{DynamicResource Signal}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+     <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+    </Track>
+   </ControlTemplate></Setter.Value></Setter>
+   <Style.Triggers>
+    <Trigger Property="Orientation" Value="Horizontal">
+     <Setter Property="Width" Value="NaN"/><Setter Property="MinWidth" Value="0"/>
+     <Setter Property="Height" Value="{DynamicResource ScrollWidth}"/><Setter Property="MinHeight" Value="{DynamicResource ScrollWidth}"/>
+     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+      <Track x:Name="PART_Track" IsDirectionReversed="False">
+       <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageLeftCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>
+       <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{DynamicResource InkFaint}" CornerRadius="{DynamicResource RadiusControl}" Margin="{DynamicResource ScrollThumb}"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+       <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageRightCommand" Focusable="False"><RepeatButton.Template><ControlTemplate TargetType="RepeatButton"><Border Background="Transparent"/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>
+      </Track>
+     </ControlTemplate></Setter.Value></Setter>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
+ </Window.Resources>
+ <!-- About 720 x 470 inside the frame (the 17 December mock-up, pc/DESIGN.md section 9). -->
+ <Grid Margin="{DynamicResource WindowPad}">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+  <Border BorderThickness="{DynamicResource Rule}" BorderBrush="{DynamicResource Line}" Padding="{DynamicResource HeaderPad}">
+   <DockPanel LastChildFill="False">
+    <StackPanel Orientation="Horizontal">
+     <Path Fill="{DynamicResource Ink}" Data="M0,1 L29,1 L24,8 L5,8 Z M7,11 L23,11 L18,18 L12,18 Z M13,21 L18,21 L15.5,25 Z" VerticalAlignment="Center"/>
+     <TextBlock Text="Jump Master" Margin="{DynamicResource Before}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button Name="PlaybookButton" Content="Playbooks" Foreground="{DynamicResource InkSoft}" Visibility="Collapsed" Margin="{DynamicResource After}"/>
+     <Button Name="AskLocal" Content="Ask" Foreground="{DynamicResource InkSoft}" Margin="{DynamicResource After}" ToolTip="Ask on this PC (Ctrl + J)"/>
+     <Button Name="WorkspaceButton" Content="Workspace" Foreground="{DynamicResource InkSoft}" Margin="{DynamicResource After}"/>
+     <Button Name="Settings" Content="&#xE713;"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+  <!-- Home. Before you start: the heading, Start Live, the task field, Try, the footer.
+       During Live: the state and the level meter, what was said, the activity, End and Mute.
+       ShowHome (App.cs) moves StartRow between rows 2 and 6 and shows what each state has. -->
+  <Grid Name="Home" Grid.Row="1">
+   <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+   </Grid.RowDefinitions>
+   <!-- One line: a finished task's outcome is cut at the window's edge, with its full words in the tooltip. -->
+   <DockPanel Margin="{DynamicResource HeadingGap}">
+    <StackPanel Name="LiveMeter" Orientation="Horizontal" Height="{DynamicResource MeterHeight}" Margin="{DynamicResource MeterGap}" VerticalAlignment="Center" Visibility="Collapsed"/>
+    <TextBlock Name="Headline" Text="What do you want done?" FontFamily="{DynamicResource FontDisplay}" FontSize="{DynamicResource SizeHeading}" FontWeight="SemiBold"
+     LineStackingStrategy="BlockLineHeight" LineHeight="{DynamicResource HeadingLine}" VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"/>
+   </DockPanel>
+   <!-- During Live: the last thing heard, in quotation marks and the muted colour, then the last
+        reply. No label column and no rule: everything starts at the heading's left edge, and the
+        names "You" and "Jump Master" are the accessible names (App.cs ShowHome). The last reply
+        shows only when replies are not spoken. -->
+   <StackPanel Grid.Row="1" Name="Said" Margin="{DynamicResource SaidGap}" Visibility="Collapsed">
+    <TextBlock Name="SaidYou" FontSize="{DynamicResource SizeLarge}" Foreground="{DynamicResource InkSoft}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxHeight="{DynamicResource TranscriptMax}" Margin="{DynamicResource TranscriptGap}">
+     <TextBlock.ToolTip>
+      <ToolTip><TextBlock MaxWidth="{DynamicResource ReviewWidth}" TextWrapping="Wrap" Text="{Binding PlacementTarget.Text,RelativeSource={RelativeSource AncestorType=ToolTip}}"/></ToolTip>
+     </TextBlock.ToolTip>
+    </TextBlock>
+    <TextBlock Name="SaidReply" FontSize="{DynamicResource SizeLarge}" TextTrimming="CharacterEllipsis" TextWrapping="Wrap" MaxHeight="{DynamicResource TranscriptMax}">
+     <TextBlock.ToolTip>
+      <ToolTip><TextBlock MaxWidth="{DynamicResource ReviewWidth}" TextWrapping="Wrap" Text="{Binding PlacementTarget.Text,RelativeSource={RelativeSource AncestorType=ToolTip}}"/></ToolTip>
+     </TextBlock.ToolTip>
+    </TextBlock>
+   </StackPanel>
+   <!-- The one filled button: Start Live, or End (Live) and Stop (a task) in the signal colour. -->
+   <DockPanel Grid.Row="2" Name="StartRow" Margin="{DynamicResource StartGap}" LastChildFill="False">
+    <Button Name="Go" AutomationProperties.Name="Start Live">
+     <StackPanel Orientation="Horizontal">
+      <TextBlock Name="GoGlyph" Text="&#xE720;" FontFamily="{DynamicResource FontGlyphs}" FontSize="{DynamicResource SizeGoGlyph}" Margin="{DynamicResource GlyphGap}" VerticalAlignment="Center"/>
+      <TextBlock Name="GoText" Text="Start Live" VerticalAlignment="Center"/>
+     </StackPanel>
+    </Button>
+    <Button Name="MuteLive" Content="Mute" Visibility="Collapsed" Margin="{DynamicResource BeforeWide}"/>
+    <Button Name="PauseTask" Content="Pause" Visibility="Collapsed" Margin="{DynamicResource BeforeWide}"/>
+    <TextBlock Name="Hotkey" Margin="{DynamicResource BeforeWide}" VerticalAlignment="Center" FontSize="{DynamicResource SizeFoot}" Foreground="{DynamicResource InkSoft}"/>
+   </DockPanel>
+   <!-- Or type it: one line, Enter or the arrow runs it. -->
+   <Border Grid.Row="3" Name="TaskField" Height="{DynamicResource FieldHeight}" Margin="{DynamicResource FieldGap}" Background="{DynamicResource Raised}"
+    BorderThickness="{DynamicResource Hairline}" CornerRadius="{DynamicResource RadiusSurface}" Padding="{DynamicResource FieldInset}">
+    <Border.Style><Style TargetType="Border"><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+     <Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger></Style.Triggers>
+    </Style></Border.Style>
+    <DockPanel>
+     <Button DockPanel.Dock="Right" Name="SendTask" Content="&#xE74A;" VerticalAlignment="Center"/>
+     <Button DockPanel.Dock="Right" Name="Mic" Content="&#xE720;" Visibility="Collapsed"/>
+     <Grid>
+      <TextBox Name="Prompt" FontSize="{DynamicResource SizeField}" Background="Transparent" Padding="{DynamicResource NoBorder}" BorderThickness="{DynamicResource NoBorder}"
+       VerticalContentAlignment="Center" TextWrapping="NoWrap" AcceptsReturn="False" MaxLength="3000" AutomationProperties.Name="Task"/>
+      <TextBlock Name="Hint" Text="Or type it here" IsHitTestVisible="False" FontSize="{DynamicResource SizeField}" Foreground="{DynamicResource InkFaint}" Margin="{DynamicResource CaretNudge}" VerticalAlignment="Center"/>
+     </Grid>
+    </DockPanel>
+   </Border>
+   <!-- With no key saved (features/FirstKey.cs): the field a Gemini key is pasted into, and one line under it. -->
+   <StackPanel Grid.Row="3" Name="KeyBlock" Margin="{DynamicResource FieldGap}" Visibility="Collapsed">
+    <Border Height="{DynamicResource FieldHeight}" Background="{DynamicResource Raised}"
+     BorderThickness="{DynamicResource Hairline}" CornerRadius="{DynamicResource RadiusSurface}" Padding="{DynamicResource FieldInset}">
+     <Border.Style><Style TargetType="Border"><Setter Property="BorderBrush" Value="{DynamicResource Edge}"/>
+      <Style.Triggers><Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger></Style.Triggers>
+     </Style></Border.Style>
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Name="KeyPaste" Content="Paste" VerticalAlignment="Center"/>
+      <Grid>
+       <PasswordBox Name="KeyBox" FontSize="{DynamicResource SizeField}" Background="Transparent" Padding="{DynamicResource NoBorder}" BorderThickness="{DynamicResource NoBorder}"
+        VerticalContentAlignment="Center" MaxLength="1024" AutomationProperties.Name="Gemini key"/>
+       <TextBlock Name="KeyHint" Text="Paste it here" IsHitTestVisible="False" FontSize="{DynamicResource SizeField}" Foreground="{DynamicResource InkFaint}" Margin="{DynamicResource CaretNudge}" VerticalAlignment="Center"/>
+      </Grid>
+     </DockPanel>
+    </Border>
+    <TextBlock Name="KeyStatus" TextWrapping="Wrap" FontSize="{DynamicResource SizeFoot}" Foreground="{DynamicResource InkSoft}" Margin="{DynamicResource NoteGap}"/>
+   </StackPanel>
+   <!-- Feature blocks (AddDashboardCard). Collapsed while empty. -->
+   <StackPanel Grid.Row="4" Name="Dashboard" Visibility="Collapsed" Margin="{DynamicResource FeedGap}"/>
+   <!-- Before anything happened: two example requests. After: the activity.
+        On the first screen with no key saved: only the quiet "Use another service". -->
+   <StackPanel Grid.Row="5" Name="TryBlock" Margin="{DynamicResource TryGap}">
+    <TextBlock Name="ExamplesTitle" Text="Try a task" FontSize="{DynamicResource SizeSmall}" FontWeight="Medium" Foreground="{DynamicResource InkSoft}" Margin="{DynamicResource TryLabelGap}"/>
+    <StackPanel Name="TryRow">
+     <Button Name="TryFirst" HorizontalAlignment="Left"/>
+     <Button Name="TrySecond" HorizontalAlignment="Left"/>
+    </StackPanel>
+   </StackPanel>
+   <ScrollViewer Grid.Row="5" Name="Scroll" VerticalScrollBarVisibility="Auto" Margin="{DynamicResource FeedGap}" Visibility="Collapsed"><StackPanel Name="Feed"/></ScrollViewer>
+   <!-- After a task: one quiet row of links under the activity (the timings and Save report come from TaskReport.cs). -->
+   <DockPanel Grid.Row="6" Name="DoneLinks" Visibility="Collapsed">
+    <Button Name="Clear" DockPanel.Dock="Right" Content="Clear activity" Visibility="Collapsed"/>
+   </DockPanel>
+   <!-- One short line: the shared app in words (it opens the app list), and what is shared.
+        Not on the first screen with no key saved (App.cs ShowHome). The service and mode
+        buttons stay declared for the code that enables them, and are not shown. -->
+   <Border Grid.Row="7" Name="Foot" Margin="{DynamicResource FootGap}" Padding="{DynamicResource FootPad}" BorderThickness="{DynamicResource RuleAbove}" BorderBrush="{DynamicResource Line}" TextElement.FontSize="{DynamicResource SizeFoot}">
+    <WrapPanel>
+     <Grid Name="Options" Margin="{DynamicResource After}">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal">
+       <Button Name="Provider" Padding="{DynamicResource NoBorder}" Visibility="Collapsed"/>
+       <TextBlock Name="SepMode" Text="·" Margin="{DynamicResource Beside}" VerticalAlignment="Center" Foreground="{DynamicResource InkSoft}" Visibility="Collapsed"/>
+       <Button Name="ModeMenu" Padding="{DynamicResource NoBorder}" Visibility="Collapsed"/>
+       <TextBlock Name="SepScope" Text="·" Margin="{DynamicResource Beside}" VerticalAlignment="Center" Foreground="{DynamicResource InkSoft}" Visibility="Collapsed"/>
+      </StackPanel>
+      <Button Grid.Column="1" Name="AppMenu" HorizontalAlignment="Left" Padding="{DynamicResource NoBorder}">
+       <Button.ContentTemplate><DataTemplate><TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis"/></DataTemplate></Button.ContentTemplate>
+      </Button>
+      <ComboBox Name="Scope" Visibility="Collapsed" AutomationProperties.Name="Shared app"/>
+     </Grid>
+     <DockPanel VerticalAlignment="Center">
+      <Ellipse Name="Dot" Fill="{DynamicResource InkFaint}" Width="{DynamicResource DotSize}" Height="{DynamicResource DotSize}" Margin="{DynamicResource After}" VerticalAlignment="Center" Visibility="Collapsed"/>
+      <TextBlock Name="Status" Foreground="{DynamicResource InkSoft}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+     </DockPanel>
+    </WrapPanel>
+   </Border>
+  </Grid>
+  <Grid Grid.Row="1" Margin="{DynamicResource PageGap}" Visibility="{Binding ElementName=Prefs,Path=Visibility}">
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Border BorderThickness="{DynamicResource Rule}" BorderBrush="{DynamicResource Line}" Padding="{DynamicResource SettingsHeadPad}" Margin="{DynamicResource Below}">
+    <Grid>
+     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+     <TextBlock Text="Settings" VerticalAlignment="Center" FontFamily="{DynamicResource FontDisplay}" FontSize="{DynamicResource SizeSayLarge}" FontWeight="SemiBold"/>
+     <Grid Grid.Column="1" Margin="{DynamicResource Between}" MaxWidth="{DynamicResource CardWidth}" HorizontalAlignment="Stretch">
+      <TextBox Name="SettingsQuery" MaxLength="100" AutomationProperties.Name="Search settings" ToolTip="Search settings (Ctrl + F)"/>
+      <TextBlock Name="SettingsPlaceholder" Text="Search settings" IsHitTestVisible="False" Margin="{DynamicResource MenuItemPad}" VerticalAlignment="Center" Foreground="{DynamicResource InkFaint}"/>
+     </Grid>
+     <Grid Grid.Column="2" Width="{DynamicResource SettingsNavWidth}">
+      <Button Name="SectionPicker" HorizontalAlignment="Stretch" AutomationProperties.Name="Jump to a settings section" ToolTip="Jump to a section"/>
+      <DockPanel Name="SearchSummary" Visibility="Collapsed">
+       <Button Name="ClearSettingsQuery" DockPanel.Dock="Right" Content="Clear" AutomationProperties.Name="Clear settings search" ToolTip="Clear search (Esc)"/>
+       <TextBlock Name="SettingsMatches" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource InkSoft}" AutomationProperties.LiveSetting="Polite"/>
+      </DockPanel>
+     </Grid>
+    </Grid>
+   </Border>
+   <ScrollViewer Name="Prefs" Grid.Row="1" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" CanContentScroll="False" PanningMode="VerticalOnly">
+    <StackPanel MaxWidth="{DynamicResource PageWidth}" Margin="{DynamicResource After}">
+     <TextBlock Name="NoSettings" Text="Try a shorter word or clear the search to see all settings." Visibility="Collapsed" TextWrapping="Wrap" Margin="{DynamicResource Above}" Foreground="{DynamicResource InkSoft}"/>
+     <StackPanel Name="Sections"/>
+    </StackPanel>
+   </ScrollViewer>
+   <Border Grid.Row="2" BorderThickness="{DynamicResource RuleAbove}" BorderBrush="{DynamicResource Line}" Padding="{DynamicResource SettingsFootPad}" Margin="{DynamicResource Above}">
+    <StackPanel>
+     <TextBlock Name="SettingsProblem" Visibility="Collapsed" Margin="{DynamicResource Below}" TextWrapping="Wrap" FontWeight="SemiBold" Foreground="{DynamicResource Ink}" AutomationProperties.LiveSetting="Assertive"/>
+     <DockPanel>
+      <Button Name="SettingsTop" Content="Back to top" HorizontalAlignment="Left"/>
+      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+       <Button Name="Cancel" Content="Cancel" Margin="{DynamicResource After}"/>
+       <Button Name="Save" Content="Save settings"/>
+      </StackPanel>
+     </DockPanel>
+    </StackPanel>
+   </Border>
+  </Grid>
+ </Grid>
+</Window>

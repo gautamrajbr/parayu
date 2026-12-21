@@ -1,0 +1,85 @@
+"""A desk: the task works in a browser of its own, not on the person's screen.
+
+The desktop app starts Microsoft Edge with its own profile folder and no
+window, one per desk (pc/features/Desks.cs), and names it in the request:
+
+    "desk": {"endpoint": "ws://127.0.0.1:PORT/devtools/browser/ID"}
+
+The native client then binds the session to that browser instead of an app
+(`--desk`, clients/windows/src/desk.rs): frames are the page, the element
+table is the page's controls, input goes to the page over the DevTools
+protocol. Nothing touches the person's pointer, keyboard or windows, so
+several desks run at once, each in its own worker, while the person works.
+
+A desk is a Background task bound to one thing, so every rule of a bound app
+holds: the safety gate and the review of risky steps, password fields blacked
+out and never read, the time limit and Stop. `open` lines go to links in the
+desk's browser; the client refuses an app or a folder there.
+
+The endpoint is this computer's loopback address and nothing else. It is
+checked here and again in the client. A desk never goes with a shared app, a
+display or the whole desktop, never with Live, local commands or the demo.
+"""
+import re
+
+from freefall_pc import hooks
+
+ENDPOINT = re.compile(r"ws://127\.0\.0\.1:([1-9][0-9]{0,4})/devtools/browser/[A-Za-z0-9-]{1,64}")
+
+
+def check_desk(value, req):
+    if not isinstance(value, dict) or set(value) != {"endpoint"}:
+        raise ValueError("This desk could not be read. Start it again.")
+    endpoint = value["endpoint"]
+    match = ENDPOINT.fullmatch(endpoint) if isinstance(endpoint, str) else None
+    if match is None or int(match.group(1)) > 65535:
+        raise ValueError("A desk is a browser on this computer. Start it again.")
+    if req.get("mode") != "background":
+        raise ValueError("A desk works in Background.")
+    if req.get("app") or req.get("identity") or req.get("display") is not None or req.get("whole") is not None:
+        raise ValueError("A desk works in its own browser, not in an app or on a display.")
+    if req.get("vendor") in ("fake", "controls"):
+        raise ValueError("A desk needs a model service.")
+    if req.get("live") or req.get("screenshot"):
+        raise ValueError("A desk runs one typed task.")
+
+
+hooks.request_field("desk", validate=check_desk)
+
+
+@hooks.on_core_config
+def apart(cfg, req):
+    """A desk posts nothing to the person's pointer, keyboard or windows, so it
+    does not take the lock that keeps two agents off one screen. Without this
+    the second desk was refused while the first one worked."""
+    if isinstance(req.get("desk"), dict):
+        cfg.own_surface = True
+
+
+def on_desk(ctx):
+    return isinstance(ctx.request.get("desk"), dict)
+
+
+@hooks.client_options
+def bind(ctx):
+    return ["--desk", ctx.request["desk"]["endpoint"]] if on_desk(ctx) else []
+
+
+@hooks.memory_lines
+def planner_note(ctx):
+    if not on_desk(ctx):
+        return None
+    return (
+        "You are working at a desk: a web browser of your own that the person is not using and is not signed in "
+        "to anything. It shows one page, with no address bar, no tabs and no back button. To go to a page write "
+        'open "https://..." with the full address. When you know the address of the site that holds the answer, '
+        'open it. To search, open a search address such as open "https://www.bing.com/search?q=words+to+find". '
+        "When a page asks you to show that you are a person (a puzzle, a slider, pictures to pick), do not try "
+        "it: reach the answer another way. press alt+left goes back. A link that opens a new tab moves you to that tab. You "
+        "cannot open apps or folders, download files or sign in here. Under the list of controls you get the "
+        "page's text, from the top of what the picture shows and on below it: read answers from that text and "
+        "give each value as the page writes it. Where the page and what you remember differ, the page is right. "
+        "Scroll (about 700 at a time; the picture is 800 high) only when what you need lies further down than "
+        "the text reaches. Give what you found in your final answer, with the address of each page you took it "
+        "from."
+    )

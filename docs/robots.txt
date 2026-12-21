@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://nadkilani.github.io/jump-master/sitemap.xml
