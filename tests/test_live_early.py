@@ -176,3 +176,4 @@ def test_only_in_drive_on_windows(kw):
 
 def test_the_windows_prompt_covers_new_tabs():
     assert "press ctrl+t" in live_prompt("windows")
+    assert "win+up" in live_prompt("windows") and "win+up" not in live_prompt("macos")
