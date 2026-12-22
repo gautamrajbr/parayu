@@ -90,6 +90,9 @@ class Hub:
     def __init__(self, cfg, owner_token=None):
         self.cfg = cfg
         self.sessions = set()
+        # What arranges the PC's windows for Live (live/app_windows.py), set by the
+        # app before its client connects; only the owner's session gets it.
+        self.app_windows = None
         # A session that proves this token in session.create is the app that
         # started the brain: it may set the user's settings (Drive,
         # confirmations, the Live provider). A brain started with a token
@@ -149,6 +152,7 @@ class Hub:
                 return
             s.owner = proof is not None
             s.owner_proof = proof
+            s.app_windows = self.app_windows if s.owner else None
             await s.create(first["data"])
             self.sessions.add(s)
             async for msg in ws:

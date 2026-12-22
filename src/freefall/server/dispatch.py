@@ -19,7 +19,7 @@ from ..platforms import resolve_platform
 from ..act.events import sync_held
 from ..act.keys import normalize_key
 from ..redact import redact
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, Verdict, _unside
+from ..safety.gate import CLOSE_REASON, MODIFIER_KEYS, SafetyGate, Verdict, _unside
 from ..tasks.routines import Recording
 
 
@@ -197,6 +197,12 @@ class WireGate(SafetyGate):
     async def ask(self, cmd, verdict):
         s = self.s
         key = uuid.uuid4().hex
+        # Only the line's own keys: with another key held down it is another shortcut.
+        own_close = cmd.verb == "press" and verdict.reason == f"{CLOSE_REASON}: {'+'.join(sorted(cmd.args['keys']))}"
+        if own_close and s.live is not None and s.live.closes_unasked(cmd):
+            return True
+        if s.live is not None and not self.held_keys() and RECHECK_REASON not in verdict.reason and await s.live.clears_unasked(cmd):
+            return True
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space
         # (button "Delete selected")`, `press #2 (button "OK" in dialog ...)`.

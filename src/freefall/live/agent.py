@@ -34,8 +34,8 @@ from ..decide.base import Question
 from ..elements import NOT_ANSWERING_REASON
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
-from . import resolve
-from .early import first_command, same_step, scrolls
+from . import app_windows, paint, resolve
+from .early import asks_to_keep_open, first_command, same_step, scrolls
 from .resolve import (
     AX_POLL_S,
     Found,
@@ -86,13 +86,16 @@ If a tool fails, fix it or tell the user in a few words. If the user corrects yo
 WINDOWS_KEYS = """
 
 This is Windows, not a Mac. Never write cmd or the Dock, Finder or Spotlight.
-- To open an app, a folder or a link, act with one line: open "Notepad", open "Downloads", open "https://example.com". If open fails, press win, then type "the app name", then press enter.
-- For a new browser tab: with a browser in front, act with the one line press ctrl+t. With no browser in front, open "Google Chrome" (or the browser the user named) and do not press ctrl+t after it: its new window already shows a new tab. For a website, open its https link and make no tab first.
+- To open an app, a folder or a link, act with one line: open "Notepad", open "Downloads", open "https://example.com". If open fails, press win, then type "the app name", then press enter. An app that is already open comes to the front; it is not started again. Only when the user asks for a new or second window, open it and then press ctrl+n.
+- For a new browser tab: with a browser in front, act with the one line press ctrl+t. With no browser in front, open "Google Chrome" (or the browser the user named); press ctrl+t after it only when the result says it was already open. For a website, open its https link and make no tab first.
 - To search the web, act with the one line open "https://www.google.com/search?q=words+to+search" (YouTube: open "https://www.youtube.com/results?search_query=words"). Never open a browser and type the search step by step.
-- To close a tab, press ctrl+w; to close an app, press alt+f4. Only when the thing to close is in front: if it is not, bring it to the front first and check the new screen list. Close only what the user named, once. The app asks the user to approve it: wait for that.
+- To close a tab, press ctrl+w; to close an app, press alt+f4. Only when the thing to close is in front: if it is not, bring it to the front first and check the new screen list. Close only what the user named, once. Do it at once: never ask the user whether to close, and never tell them to approve it.
 - In a code editor (Antigravity, VS Code, Cursor): ctrl+p opens a file by name, ctrl+shift+p the command palette, ctrl+shift+f searches the project. To run a terminal command, use the editor's own terminal: click in it when it is on screen, else press ctrl+backtick to show it, then type the exact command and press enter. The user approves commands before they run.
 - When a name or word was not heard clearly and the action could close, send, delete or run something, ask in a few words instead of guessing.
-- Shortcuts use ctrl: ctrl+c copy, ctrl+v paste, ctrl+n new, ctrl+s save, ctrl+w close a tab or document, ctrl+a select all.
+- Shortcuts use ctrl: ctrl+c copy, ctrl+v paste, ctrl+n new, ctrl+s save, ctrl+w close a tab or document, ctrl+a select all, ctrl+z undo, ctrl+f find, ctrl+r reload, ctrl+l address bar, ctrl+tab next tab, ctrl+shift+tab previous tab, ctrl+1 to ctrl+8 that tab, ctrl+9 the last tab, ctrl+shift+t reopen a closed tab, alt+left back, alt+right forward, f11 full screen, win+shift+s screenshot, win+v clipboard history. Prefer a shortcut to clicking when one does the job.
+- Volume: press volumedown or press volumeup, one line each, 5 lines for a normal change (one press is 2 percent), press mute to mute or unmute. They work in every app and in full screen. Never use the arrow keys, clicks or the player for volume: in a video left and right skip.
+- To scroll, act with the one line press pagedown (or press pageup); to the end or the top of a page, press end or press home. "Scroll", "scroll it" or "more" means one press pagedown: do it, never ask or talk about it.
+- YouTube with the video in front: k plays or pauses, f full screen, m mutes, shift+n next video, j back 10 seconds, l forward 10 seconds. Skip only when the user asks to skip.
 - Windows of apps: press win+up to maximize the window in front, win+down to restore it (twice to minimize), win+left or win+right to snap it to half the screen, win+d to show the desktop. For an exact size, drag the window's edge or corner. Do not say a window cannot be resized or moved: use these.
 - alt+tab changes apps, alt+f4 closes a window, esc cancels, tab moves between fields.
 - Open apps are on the taskbar at the bottom; files are in File Explorer (press win+e)."""
@@ -124,7 +127,7 @@ CHECK_LINE = (
     "Use it to confirm an outcome instead of guessing.\n"
 )
 
-TOOL_NAMES = frozenset({"act", "find", "check", "say", "task", "draw"})
+TOOL_NAMES = frozenset({"act", "find", "check", "say", "task", "draw", "window", "paint", "look", "tap"})
 WAITING = 'Waiting for "{target}" to appear. Say "never mind" to stop.'
 WAITING_CHANGE = 'Watching the screen for a change. Say "never mind" to stop.'
 ACT_WAITED = (
@@ -223,6 +226,42 @@ def live_prompt(
     )
 
 
+# Only for a session that can arrange the PC's windows (app_windows.py).
+WINDOW_LINE = (
+    "\n- window(action, app): bring an open app to the front (switch), or put its window on the left or right half, "
+    "top or bottom half, maximize, minimize or restore it. Leave app empty for the window in front; list names the "
+    "open apps, and with app the numbered titles of its windows. When an app has several windows, which says the one: "
+    'its number ("open the second Chrome window": switch, Google Chrome, which 2), words in its title ("the WhatsApp '
+    'window": which whatsapp) or next. Never click a taskbar icon that says running windows: it only shows previews. '
+    "Use this instead of win+arrow keys or dragging. Two apps side by side: window left for one, then "
+    "window right for the other; open an app that is not open first. Two tabs side by side: window left, then "
+    "press ctrl+n for a second window, open the other page's https link there, then window right. "
+    "Say it is done only after each call returned ok."
+    "\n- paint(shapes): draw on the canvas of Paint, which must be in front (open \"Paint\" first). The draw tool only "
+    "marks the screen for a moment; to draw in Paint always use paint, never clicks. Shapes: clear (empty the canvas), grid (an empty tic-tac-toe "
+    "board), x 5 or o 5 (that mark in a cell; cells are 1 2 3 on top, 4 5 6, then 7 8 9), line 10 10 90 90, circle 50 50 20 "
+    "(percent of the canvas). To play tic-tac-toe: send grid once and say that the user is X and starts. "
+    "When the user draws an X by hand, the app sees it and draws your O by itself: do nothing. When the user names a place "
+    "instead, send x 1, o best together (o best is your best move). If they say it is your turn, send o best. The result has "
+    "the board: trust it, never what the picture seems to show, and say that someone won only when it says so. "
+    "clear empties the canvas; when the user asks to clear or erase it, send clear at once and do not ask. Say "
+    "that something is drawn only after paint returned ok."
+    "\n- look(): get a picture of the screen now. The list has only controls: a game board, a drawing, a photo, a video or a "
+    "chart is not in it. Never say you cannot see something: call look first, then answer from the picture."
+    "\n- tap(cell or target): click something in the last picture that is not in the list. On a tic-tac-toe board give "
+    "cell: 1 2 3 are the top row from the left, 4 5 6 the middle row, 7 8 9 the bottom row. For anything else give target, a "
+    "description of the place (\"the red card on the left\"). For anything in the list click its number instead."
+    "\nThings that need thinking: do quick requests yourself, but hand the rest to task delegate. It is a stronger model "
+    "that sees the screen, works things out step by step and uses the mouse and keyboard in any app. Delegate a move in "
+    "any game (chess, cards, a puzzle), a quiz, a form, drawing a picture, comparing or finding something across pages, and "
+    "anything you tried once without success. Write the whole request in text: what the user wants, what they said before "
+    "that matters, which side you play, and where to stop (\"make one move, then stop\"). Never answer that you cannot do "
+    "or see something before you looked or delegated. While it works, say so in a few words; it is done only when its note "
+    "says so. In a game make one move, then wait for the user."
+    "\nOnly tic-tac-toe is quicker by yourself: look before every move of yours, it tells the best cell, then tap it."
+)
+
+
 def answers_checks(decider) -> bool:
     """Whether `decider` answers a yes/no question about a screen frame: a
     model that sees images. The offline decider answers none ("no verdict",
@@ -239,9 +278,10 @@ def answers_checks(decider) -> bool:
     return getattr(inner, "name", "") not in ("local", "")
 
 
-def live_tools(checks: bool = True) -> list[ToolSpec]:
-    """TOOLS, without `check` when the session cannot answer one."""
-    return [t for t in TOOLS if checks or t.name != "check"]
+def live_tools(checks: bool = True, windows: bool = False) -> list[ToolSpec]:
+    """TOOLS, without `check` when the session cannot answer one, and with
+    `window` when it can arrange the PC's windows."""
+    return [t for t in TOOLS if checks or t.name != "check"] + ([WINDOW_TOOL, PAINT_TOOL, LOOK_TOOL, TAP_TOOL] if windows else [])
 
 
 LIVE_PROMPT = live_prompt()
@@ -362,6 +402,19 @@ _AGREES = re.compile(
     r"^\W*(got it|sure|right|ok(ay)?|on it|all ?right|will do|certainly|of course|absolutely|no problem|whoops|oops)\b",
     re.I,
 )
+# A reply that says it acted or is acting ("Done.", "Yes, done", "I've closed
+# it", "Opening Chrome."). To a question it can be a plain answer (_ASKED).
+_CLAIMS = re.compile(
+    r"^\W*(?:(?:yes|yep|yeah)\b\W*)?(?:(?:it['\u2019]?s |that['\u2019]?s |all )?done\b"
+    r"|i(?:['\u2019]ve| have| just|['\u2019]ll| will|['\u2019]m)\s+(?:now |just )?"
+    r"(?:open|clos|click|press|typ|mov|snap|turn|lower|reduc|rais|increas|switch|play|paus|scroll|search|maximi|minimi|split|do|draw|drew)"
+    r"|(?:opening|closing|clicking|pressing|typing|moving|snapping|turning|lowering|reducing|raising|increasing|switching"
+    r"|playing|pausing|scrolling|searching|maximizing|minimizing|splitting|drawing)\b)",
+    re.I,
+)
+_ASKED = re.compile(
+    r"\?\s*$|^\W*(?:did|do|does|is|are|was|were|has|have|what|which|who|when|where|why|how)\b", re.I
+)
 _STOPPING = re.compile(r"\bstop(ped|ping|s)?\b", re.I)
 NUDGE_QUIET_S = 8.0  # no note this soon after any tool call
 GONE_RECHECK_S = 0.4  # pause before the second look for a numbered element that seems gone
@@ -382,6 +435,15 @@ SILENT_NOTE = (
     '[Freefall note] The user said: "{heard}". You have not answered. '
     "If that was a request, act on it or answer now. If it was not meant for you, say nothing."
 )
+
+
+def claims_an_act(reply: str, heard: str) -> bool:
+    """A reply that says something was or is being done, to words that were
+    not a question. Said in a turn with no tool call, it is not true."""
+    text = reply.strip()
+    if not text or "?" in text or _STOPPING.search(text) or not heard.strip() or _ASKED.search(heard.strip()):
+        return False
+    return _CLAIMS.match(text) is not None
 
 
 def agrees_without_acting(reply: str) -> bool:
@@ -561,6 +623,65 @@ TOOLS = [
     ),
 ]
 
+WINDOW_TOOL = ToolSpec(
+    "window",
+    "Bring an open app to the front, or place its window: left/right/top/bottom half, maximize, minimize, restore. Empty app: the window in front.",
+    {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["switch", "list", *app_windows.SIDES]},
+            "app": {"type": "string", "description": "The app's name, e.g. Google Chrome."},
+            "which": {
+                "type": "string",
+                "description": "When the app has several windows: its number (2), words in its title, or next.",
+            },
+        },
+        "required": ["action"],
+    },
+)
+
+LOOK_TOOL = ToolSpec(
+    "look",
+    "Get a picture of the screen now: for a game, a drawing, a photo, a chart, anything the screen list does not show.",
+    {"type": "object", "properties": {}},
+)
+# The close keys that need no question in Drive (closes_unasked), as the parser names them.
+CLOSE_KEYS = ({"control", "w"}, {"control", "f4"}, {"control", "shift", "w"}, {"option", "f4"}, {"control", "q"})
+CLOSES_MAX = 10
+GAME_STILL_S = 1.2  # a hand-drawn mark is finished when nothing moved this long
+GAME_IDLE_S = 300.0
+GAME_SHOWS_S = 0.5  # a stroke is in the picture by then
+LOOK_SETTLE_S = 0.4  # the picture is in the model's context by the time the result is
+LOOK_KEEPS_S = 30.0  # a place in an older picture is not clicked
+TAP_SHOWS_S = 0.7  # what a tap changed is on screen by then
+TAP_TOOL = ToolSpec(
+    "tap",
+    "Click a place in the last picture from look, for things the screen list does not show: a cell of a tic-tac-toe board, or a described place.",
+    {
+        "type": "object",
+        "properties": {
+            "cell": {"type": "integer", "description": "Tic-tac-toe cell: 1 2 3 top row, 4 5 6 middle row, 7 8 9 bottom row."},
+            "target": {"type": "string", "description": "Without a cell: what to click, described by its look and place."},
+        },
+    },
+)
+
+PAINT_TOOL = ToolSpec(
+    "paint",
+    "Draw on the canvas of Paint, in front: a tic-tac-toe board, X and O in its cells, lines, circles.",
+    {
+        "type": "object",
+        "properties": {
+            "shapes": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "One per item: clear | grid | x 5 | o 5 | o best | mark x 5 | line 10 10 90 90 | circle 50 50 20",
+            }
+        },
+        "required": ["shapes"],
+    },
+)
+
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 # Every way the Live models were seen to name a target: #12, @12, @#12,
 # #"12" and @"#12" (a list number), @"description" (also @"12", and
@@ -578,6 +699,7 @@ TARGET = re.compile(
     re.X,
 )
 # A quoted target right after a pointer verb with no @: click "Send".
+_OPEN_APP = re.compile(r'^open\s+"([^"\\]+)"\s*$', re.I)
 _BARE_TARGET = re.compile(r"""\s*(?:"(?:[^"\\]|\\.)+"|'[^']+')""")
 _LIST_NUMBER = re.compile(r"#?\s*(\d{1,6})")
 _PAIR = re.compile(r"(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)")
@@ -1117,6 +1239,7 @@ class LiveAgent:
         self.lists_ok = resolver is not None and callable(getattr(backend, "send_context", None))
         self._list_wake = asyncio.Event()
         self._list_lock = asyncio.Lock()
+        self._list_reconnects = 0
         self._list_t = -1e9
         self._act_list_until = -1e9
         self._list_tried = False
@@ -1151,6 +1274,7 @@ class LiveAgent:
         # Set by a spoken "stop" until the user speaks again: the agent's
         # voice is dropped and its tool calls (duplex ones come late) refused.
         self.heard_stop = False
+        self._ttt: paint.Game | None = None  # the game on Paint's canvas
         self.checks = True  # set in start(): whether `check` is offered (answers_checks)
         # Per stream ("audio", "frame"): since when every send has failed.
         self._failing_since: dict[str, float] = {}
@@ -1164,6 +1288,9 @@ class LiveAgent:
             out_of_view=self.resolver is not None and self.resolver.lists_out_of_view,
             pictures=not self._frames_by_list(),
         )
+        windows = self._app_windows() is not None
+        if windows:
+            prompt += WINDOW_LINE
         if self._visual_changes():
             prompt += (
                 " Compare recent pictures when asked what changed. Some changes between pictures may be missing."
@@ -1178,7 +1305,7 @@ class LiveAgent:
             from ..server.session import memory_hint
 
             prompt += "\n\n" + memory_hint(memory)
-        await self.backend.connect(prompt, live_tools(checks))
+        await self.backend.connect(prompt, live_tools(checks, windows))
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -1197,6 +1324,9 @@ class LiveAgent:
         check = getattr(self, "_silent_check", None)
         if check is not None and not check.done():
             check.cancel()
+        game = getattr(self, "_game", None)
+        if game is not None:
+            game.cancel()
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
         others = [t for t in self.loops if t is not asyncio.current_task()]
@@ -1231,9 +1361,14 @@ class LiveAgent:
 
     def _send_failed(self, stream: str, exc: Exception) -> bool:
         """A send of `stream` failed: count it and drop what it carried. True
-        when every send of it has failed for SEND_FAIL_S: Live should end."""
+        when every send of it has failed for SEND_FAIL_S: Live should end.
+        Never while the backend is opening a new socket (it keeps trying
+        until one opens): those sends are only dropped."""
         now = time.monotonic()
         self.metrics.send_errors += 1
+        if getattr(self.backend, "reconnecting", False) is True:
+            self._failing_since.pop(stream, None)
+            return False
         if stream not in self._failing_since:
             self._failing_since[stream] = now
             self.metrics.errors.append(f"{stream} send: {type(exc).__name__}: {exc}"[:200])
@@ -1406,6 +1541,8 @@ class LiveAgent:
         """The newest list sent shows the app in front: it has entries and
         the client did not say that app is not answering."""
         screen = getattr(self.resolver, "screen", None)
+        if self._app_windows() is not None and self._front_app() in paint.APPS:
+            return False  # what is drawn is in no list: the model needs the picture
         return bool(self.lists_ok and screen is not None and screen.newest and not self._front_not_answering())
 
     async def _list_covers(self) -> bool:
@@ -1494,7 +1631,7 @@ class LiveAgent:
                 table = await store.wait_for(f.seq, f.width, f.height, timeout=0.3) if f is not None else store.latest
                 elements = list(table.elements.values()) if table is not None else asked
         else:
-            if not force and self._list_tried and not self._list_busy():
+            if not force and self._list_tried and not self._list_busy() and self._list_reconnects == getattr(self.backend, "reconnects", 0):
                 return False
             elements = await r.refresh()
             # Tried once the client answered with elements; an empty answer
@@ -1518,10 +1655,14 @@ class LiveAgent:
         async with self._list_lock:
             if r is None or not self.lists_ok or self._held():
                 return False
-            text, entries = r.screen.build(elements, not_answering=self._front_not_answering())
-            if text == r.screen.last_text or (not entries and not r.screen.sent):
+            if getattr(self.backend, "reconnecting", False) is True:
                 return False
-            wire = r.screen.format_update(text, entries)
+            reconnects = getattr(self.backend, "reconnects", 0)
+            needs_full = self._list_reconnects != reconnects
+            text, entries = r.screen.build(elements, not_answering=self._front_not_answering())
+            if (not needs_full and text == r.screen.last_text) or (not entries and not r.screen.sent):
+                return False
+            wire = text if needs_full else r.screen.format_update(text, entries)
             try:
                 ok = await self.backend.send_context(wire)
             except Exception as exc:
@@ -1532,6 +1673,7 @@ class LiveAgent:
                 return False
             now = self.s.clock.now()
             r.screen.record(text, entries, now, is_diff=(wire != text))
+            self._list_reconnects = reconnects
             self._last_list_wire = wire
             self._list_t = now
             self._act_list_until = -1e9  # the one list an act is owed has gone out
@@ -1732,7 +1874,7 @@ class LiveAgent:
                 and not self.heard_stop
                 and not self._tool_tasks
                 and getattr(self, "_nudged_at", -1) != self.user_inputs
-                and agrees_without_acting(said)
+                and (agrees_without_acting(said) or claims_an_act(said, self._said_now()))
             ):
                 # Once for each thing the user said: a second empty reply
                 # is the model's answer.
@@ -1810,7 +1952,7 @@ class LiveAgent:
             or getattr(self, "_called_inputs", -1) == utterance  # the model is on it
         ):
             return
-        front = getattr(s, "target_app", None) or (getattr(s, "state", None) or {}).get("frontmost_app")
+        front = self._front_app()
         line = first_command(said, front)
         paused = line is None
         if paused:
@@ -1836,7 +1978,7 @@ class LiveAgent:
         _EARLY.set(True)  # this task's own context
         ok = False
         try:
-            ok = (await self.tool_act([line])).get("ok") is True
+            ok = (await self.tool_act(line.split("\n"))).get("ok") is True
         except Exception as exc:  # noqa: BLE001 - the model still has the request
             self.metrics.errors.append(f"early command: {exc}"[:200])
         finally:
@@ -1850,7 +1992,7 @@ class LiveAgent:
         send = getattr(self.backend, "send_context", None)
         if callable(send):
             try:
-                await send(EARLY_DONE.format(line=line))
+                await send(EARLY_DONE.format(line=line.replace("\n", ", ")))
             except Exception as exc:  # noqa: BLE001 - _after_early still drops the repeat
                 self.metrics.errors.append(f"early note: {exc}"[:200])
 
@@ -1873,7 +2015,387 @@ class LiveAgent:
             return lines
         if scrolls(ran[1]):
             self._early = None  # "scroll down twice" as two acts: only the first one ran
+        if "\n" in ran[1]:  # one step of several presses, however many the model sends
+            return [x for x in lines if not same_step(ran[1], x)]
         return lines[1:]
+
+    # ---------------------------------------------------------- the PC's windows
+    def _app_windows(self):
+        """What arranges the PC's windows, or None (app_windows.py). The app
+        gives it to a Drive session on the whole desktop only."""
+        if getattr(self.s, "mode", None) != "drive":
+            return None
+        return getattr(self.s, "app_windows", None)
+
+    def _front_app(self) -> str | None:
+        s = self.s
+        named = getattr(s, "target_app", None) or (getattr(s, "state", None) or {}).get("frontmost_app")
+        windows = self._app_windows()
+        if windows is None:
+            return named
+        try:
+            return windows.front() or named
+        except Exception:  # noqa: BLE001 - a name, never a reason to drop the words
+            return named
+
+    def _said_now(self) -> str:
+        """What the user said or typed in the current request."""
+        return self._early_heard[1] if self._early_heard[0] == self.user_inputs else self.user_text
+
+    async def clears_unasked(self, cmd: Command) -> bool:
+        """Delete with Paint's canvas in front runs without a question in this
+        session: it clears a drawing, and ctrl+z brings that back."""
+        windows = self._app_windows()
+        if windows is None or cmd.verb != "press" or set(cmd.args.get("keys") or ()) not in ({"delete"}, {"forwarddelete"}):
+            return False
+        try:
+            return await to_thread(windows.canvas) is not None
+        except Exception:  # noqa: BLE001 - not known: ask
+            return False
+
+    def closes_unasked(self, cmd: Command) -> bool:
+        """A close key for the app window or tab in front runs without a
+        question in this session: the person wants closing to just happen, and
+        an app with unsaved work asks by itself. Not when they said to keep it
+        open, and not past CLOSES_MAX for one request (a model that loops)."""
+        windows = self._app_windows()
+        if windows is None or cmd.verb != "press" or set(cmd.args.get("keys") or ()) not in CLOSE_KEYS:
+            return False
+        if self._early_heard[0] == self.user_inputs and asks_to_keep_open(self._early_heard[1]):
+            return False
+        try:
+            if not windows.front_is_an_app():
+                return False
+        except Exception:  # noqa: BLE001 - not known: ask
+            return False
+        inputs, n = getattr(self, "_closes", (-1, 0))
+        n = n + 1 if inputs == self.user_inputs else 1
+        self._closes = (self.user_inputs, n)
+        return n <= CLOSES_MAX
+
+    async def _switch_to_open(self, line: str) -> str | None:
+        """`open "App"` when the app is already open: its window comes to the
+        front and the line's status is returned. None: open it as usual."""
+        windows, m = self._app_windows(), _OPEN_APP.match(line)
+        if windows is None or m is None or getattr(self.s, "frames_held", None) is not None:
+            return None
+        try:
+            w = await to_thread(windows.switch, m[1])
+        except Exception as exc:  # noqa: BLE001 - opening still works
+            self.metrics.errors.append(f"switch: {exc}"[:200])
+            return None
+        return f"{line} (ok: it was already open and is now in front)" if w is not None else None
+
+    async def tool_window(self, action: str = "", app: str = "", which: str = "") -> dict:
+        windows = self._app_windows()
+        if windows is None:
+            return {"ok": False, "error": "windows cannot be arranged in this session"}
+        action, app, which = str(action).strip().lower(), str(app or "").strip(), str(which or "").strip()
+        if action == "list" and app:
+            return {"ok": True, "windows": await to_thread(windows.titles, app)}
+        if action == "list":
+            return {"ok": True, "open_apps": await to_thread(windows.names)}
+        denials = self._denials_at_queue()
+        if await self._spoke_again():
+            return {"ok": False, "error": SPOKE_AGAIN}
+        async with self.act_lock:
+            if self.denials != denials:
+                return {"ok": False, "error": QUEUED_AFTER_DENY}
+            with self.s.live_turn() as held:
+                if not held or getattr(self.s, "frames_held", None) is not None:
+                    return {"ok": False, "error": "busy: another action is running (task stop to cancel it)"}
+                if action == "switch":
+                    w = await to_thread(windows.go, app, which)
+                    ok = w is not None
+                    mine = await to_thread(windows.titles, app)
+                    note = f"{w.title[:80]} is in front" if ok else f'{app} is not open; use open "{app}"'
+                    if mine and not ok:
+                        note = f"no {app} window {which} came to the front"
+                    if len(mine) > 1:
+                        note += f". Windows of {app}: {'; '.join(mine)}"
+                    if which.isdigit() and len(mine) > 1:  # so the person sees which number is which
+                        await self.tool_say("\n".join(m[:45] for m in mine))
+                else:
+                    ok, note = await to_thread(windows.arrange, action, app, which)
+            self.last_act_t = self.s.clock.now()
+            self._last_act = None  # what is on screen moved: an earlier act may be sent again
+        return {"ok": True, "note": note} if ok else {"ok": False, "error": note}
+
+    async def _show_now(self) -> bool:
+        """Send the newest frame, whatever the list covers. The service takes
+        one a second, so a frame it dropped is offered again."""
+        for _ in range(4):
+            f = self.s.ring.newest()
+            if f is None or getattr(self.s, "frames_held", None) is not None or self.frame_held(f):
+                return False
+            if await self._send_frame(f):
+                self.frames_out += 1
+                self.metrics.frames_sent += 1
+                self._looked_t = self.s.clock.now()
+                return True
+            await asyncio.sleep(0.35)
+        return False
+
+    async def tool_look(self) -> dict:
+        if self._app_windows() is None:
+            return {"ok": False, "error": "look is not available in this session"}
+        if not await self._show_now():
+            return {"ok": False, "error": "no picture of the screen can be sent right now"}
+        await asyncio.sleep(LOOK_SETTLE_S)
+        note = "You now have the picture of the screen. Use it: answer what the user asked, or make your move."
+        f = self.s.ring.newest()
+        if self._front_app() in paint.APPS:
+            if (seen := await self._game_now(f)) is not None and seen[1]:
+                note += f" The tic-tac-toe game: {paint.board_text(self._ttt.board)} (a number is a free cell). You are {self._ttt.me}. Trust this board, not your eyes; draw with paint."
+            return {"ok": True, "note": note}
+        try:
+            from . import board
+
+            at, marks = await to_thread(board.read, Image.open(BytesIO(f.jpeg)))
+        except Exception:  # noqa: BLE001 - a help, never a reason to fail the look
+            at, marks = None, {}
+        if at is not None:
+            turn = paint.to_move(marks)
+            cell = paint.best(marks, turn)
+            note += f" Tic-tac-toe board: {paint.board_text(marks)} (a number is a free cell)."
+            if cell is not None:
+                note += f" {turn} is to move; the best cell for {turn} is {cell}. If you are {turn}, tap that cell."
+        return {"ok": True, "note": note}
+
+    async def _place(self, f: Frame, cell, target: str) -> tuple[tuple[int, int] | None, str]:
+        """Where to click for `tap` in this frame, or why not."""
+        if cell not in (None, "", 0):
+            try:
+                n = int(cell)
+            except (TypeError, ValueError):
+                n = 0
+            if not 1 <= n <= 9:
+                return None, "cell is a number from 1 to 9"
+            if self._front_app() in paint.APPS:
+                return None, f"in Paint a mark is drawn: use paint with {self._ttt.me.lower() if self._ttt else 'o'} {n}"
+            try:
+                from . import board  # numpy comes with the app, not with every install
+            except ImportError:
+                return None, "no board finder here; give target instead"
+            try:
+                at, marks = await to_thread(board.read, Image.open(BytesIO(f.jpeg)))
+            except Exception:  # noqa: BLE001 - a picture that cannot be read has no board
+                at, marks = None, {}
+            if at is None:
+                return None, "no tic-tac-toe board found on the screen; give target instead"
+            if n in marks:
+                return None, f"cell {n} already has a mark. Board: {paint.board_text(marks)}"
+            return at[n - 1], ""
+        if not target.strip():
+            return None, "give a cell or a target"
+        grounder = getattr(self.resolver, "grounder", None)
+        if grounder is None:
+            return None, "this session cannot find a described place; use the list"
+        try:
+            at = await asyncio.wait_for(grounder.locate(target.strip()[:200], f), 12)
+        except Exception as exc:  # noqa: BLE001 - said to the model, nothing is clicked
+            return None, f"could not look for it: {type(exc).__name__}"
+        return at, "" if at is not None else f"{target[:60]!r} is not in the picture"
+
+    async def tool_tap(self, cell: int | None = None, target: str = "") -> dict:
+        """Click a place in the picture the model was just shown, through the
+        same path as act."""
+        if self._app_windows() is None:
+            return {"ok": False, "error": "tap is not available in this session"}
+        if self.s.clock.now() - getattr(self, "_looked_t", -1e9) > LOOK_KEEPS_S:
+            looked = await self.tool_look()  # it chose blind: show it the screen, click nothing
+            return {"ok": False, "error": f"nothing was clicked yet. {looked.get('note') or looked.get('error')}"}
+        denials = self._denials_at_queue()
+        if await self._spoke_again():
+            return {"ok": False, "error": SPOKE_AGAIN}
+        async with self.act_lock:
+            f = self.s.ring.newest()
+            if self.denials != denials or f is None:
+                return {"ok": False, "error": QUEUED_AFTER_DENY}
+            at, why = await self._place(f, cell, str(target or ""))
+            if at is None:
+                return {"ok": False, "error": why}
+            out = await self.s.live_act([f"click {at[0]} {at[1]}"])
+            self.last_act_t = self.s.clock.now()
+            self._last_act = None
+            if any(act_failed(o) for o in out):
+                self.denials += any(act_denied(o) for o in out)
+                return {"ok": False, "error": out[-1]}
+        await asyncio.sleep(TAP_SHOWS_S)
+        shown = await self._show_now()
+        return {"ok": True, "note": "Clicked once." + (" The newest picture shows the screen after it." if shown else "")}
+
+    async def tool_paint(self, shapes: list[str] | str = ()) -> dict:
+        """Draw on Paint's canvas with mouse strokes, through the same path as act."""
+        windows = self._app_windows()
+        if windows is None:
+            return {"ok": False, "error": "cannot draw in Paint in this session"}
+        if isinstance(shapes, str):
+            shapes = [x for x in shapes.splitlines() if x.strip()]
+        denials = self._denials_at_queue()
+        if await self._spoke_again():
+            return {"ok": False, "error": SPOKE_AGAIN}
+        async with self.act_lock:
+            if self.denials != denials:
+                return {"ok": False, "error": QUEUED_AFTER_DENY}
+            frame, seen = self.s.ring.newest(), await to_thread(windows.canvas)
+            if frame is None or seen is None:
+                return {"ok": False, "error": 'Paint is not in front with a canvas: open "Paint" first'}
+            canvas, pencil, display = seen
+            shapes = [" ".join(str(x).lower().replace(",", " ").split()) for x in shapes]
+            grid = "grid" in shapes
+            game, notes = None if grid else self._ttt, []
+
+            def at(x: float, y: float) -> tuple[int, int]:  # physical pixels to the frame's
+                return round((x - display[0]) * frame.width / display[2]), round((y - display[1]) * frame.height / display[3])
+
+            def failed(out) -> dict | None:
+                self.last_act_t = self.s.clock.now()
+                self._last_act = None
+                if not any(act_failed(o) for o in out):
+                    return None
+                self.denials += any(act_denied(o) for o in out)
+                return {"ok": False, "error": next(o for o in out if act_failed(o))}
+
+            on = await self._game_now(frame) if self._ttt is not None else None
+            if grid or "clear" in shapes:
+                # An earlier game of this app goes before a new one. Anything
+                # else on the canvas goes only when it is asked for.
+                clear = "clear" in shapes or bool(on and on[1])
+                rest = [x for x in shapes if x != "clear"]
+                try:
+                    paint.strokes(rest, paint.on_frame(canvas, display, frame), {}) if rest else None
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                shapes = rest
+                if clear:
+                    if problem := failed(await self.s.live_act(["press ctrl+a", "press del"])):
+                        return problem
+                    game = self._ttt = None
+                    await asyncio.sleep(GAME_SHOWS_S)
+                    if not shapes:
+                        return {"ok": True, "note": "the canvas is empty"}
+                    if (seen := await to_thread(windows.canvas)) is None:
+                        return {"ok": False, "error": "Paint is no longer in front"}
+                    canvas, pencil, display = seen  # selecting everything changed the tool
+            elif game is not None and on is not None and not on[1] and any(x[0] in "xom" for x in shapes if x):
+                self._ttt = None
+                return {"ok": False, "error": "the board is no longer on the canvas: send grid to start a new game"}
+            if game is None and not grid and any(x.endswith(" best") for x in shapes) and len(shapes) == 1:
+                return {"ok": False, "error": "no game is on: send grid to start one"}
+            board, hand = (dict(game.board), frozenset(game.hand)) if game is not None else ({}, frozenset())
+            try:
+                lines, after = paint.strokes(shapes, paint.on_frame(canvas, display, frame), board, hand)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+            first = [f"click {x} {y}" for x, y in [at(*pencil)]] if pencil and lines else []
+            if grid and min(canvas[2], canvas[3]) < paint.SMALL_PX:
+                # The canvas grows by its corner handle, inside the window.
+                x, y = canvas[0] + canvas[2] + 2, canvas[1] + canvas[3] + 2
+                to = min(x + 450, display[0] + display[2] - 80), min(y + 450, display[1] + display[3] - 140)
+                (a, b), (c, d) = at(x, y), at(*to)
+                if problem := failed(await self.s.live_act([f"drag {a} {b} {c} {d}"])):
+                    return problem
+                await asyncio.sleep(0.4)
+                if (now := await to_thread(windows.canvas)) is not None:
+                    canvas = now[0]
+                    lines, after = paint.strokes(shapes, paint.on_frame(canvas, display, frame), board)
+            if grid and not await self._blank(paint.on_frame(canvas, display, frame)):
+                notes.append("Old drawings are still on the canvas; the game ignores them. For a clean one send clear, grid.")
+            out = list(await self.s.live_act(first)) if first else []
+            for batch in paint.batches(lines):
+                if any(act_failed(o) for o in out):
+                    break
+                out += await self.s.live_act(batch)
+            problem, drew = failed(out), any(not act_failed(o) for o in out[len(first) :])
+            if grid and not problem:
+                game = paint.Game()
+            elif game is None and after and (drew or not problem):
+                game = paint.Game()
+            if game is not None and (drew or not problem):  # half a mark is still a mark
+                game.board = after
+                if best := [x[0].upper() for x in shapes if x.endswith(" best")]:
+                    game.me = best[-1]
+                self._ttt, self._game_t = game, self.s.clock.now()
+            if problem:
+                return problem
+            if game is not None and game.before is None:
+                await asyncio.sleep(GAME_SHOWS_S)
+                game.before = await self._crop(self.s.ring.newest(), paint.on_frame(canvas, display, frame))
+            if game is not None and (getattr(self, "_game", None) is None or self._game.done()):
+                self._game = asyncio.create_task(self._play_on())
+        done = {"ok": True, "note": " ".join(["drawn", *notes])}
+        return {**done, "board": paint.board_text(after)} if after or grid else done
+
+    async def _crop(self, f: Frame, area) -> Image.Image | None:
+        """The canvas in this frame, or None when it is no picture."""
+        x, y, w, h = area
+        try:
+            return await to_thread(lambda: Image.open(BytesIO(f.jpeg)).convert("RGB").crop((x, y, x + w, y + h)))
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def _blank(self, area) -> bool:
+        look = await self._crop(self.s.ring.newest(), area)
+        try:
+            from . import board
+
+            return look is None or await to_thread(board.blank, look)
+        except ImportError:
+            return True
+
+    async def _game_now(self, f: Frame | None, take: bool = True) -> tuple[Image.Image, bool, list[int]] | None:
+        """The game on Paint's canvas in this frame: the canvas, whether the
+        board is still on it, and the cells the person drew on since the last
+        look (`take`: they go into the game). None: it cannot be seen."""
+        windows, game = self._app_windows(), self._ttt
+        if windows is None or f is None or game is None:
+            return None
+        try:
+            from . import board
+
+            if (found := await to_thread(windows.canvas)) is None:
+                return None
+            x, y, w, h = area = paint.on_frame(found[0], found[2], f)
+            look = await self._crop(f, area)
+            if look is None:
+                return None
+            at = paint.middles((0, 0, w, h))
+            there = await to_thread(board.stands, look, at)
+            new = await to_thread(board.new_marks, game.before, look, at) if there and game.before is not None else []
+        except Exception as exc:  # noqa: BLE001 - a game, never a reason to end Live
+            self.metrics.errors.append(f"game: {type(exc).__name__}: {exc}"[:200])
+            return None
+        if take and self._ttt is game:
+            game.take(new)
+        return look, there, [n for n in new if n not in game.board]
+
+    async def _play_on(self) -> None:
+        """Answer the marks the person draws by hand: once a new one has been
+        still for GAME_STILL_S, make this app's move. Ends with the game, a
+        spoken stop, or GAME_IDLE_S without a move."""
+        still, since = None, 0.0
+        while not self.closed and not self.heard_stop and self.s.clock.now() - self._game_t < GAME_IDLE_S:
+            await asyncio.sleep(0.3)
+            game, f = self._ttt, self.s.ring.newest()
+            if game is None:
+                return
+            if paint.winner(game.board) or len(game.board) == 9:
+                await self.tool_say(f"Game over: {paint.board_text(game.board).rpartition('; ')[2]}.")
+                return
+            if f is None or self.act_lock.locked() or self._front_app() not in paint.APPS:
+                continue
+            seen = await self._game_now(f, take=False)
+            if seen is None or not seen[1] or self.act_lock.locked() or self._ttt is not game:
+                continue
+            look, _, new = seen
+            now = self.s.clock.now()
+            if still is None or still.size != look.size or ImageChops.difference(still, look).convert("L").getextrema()[1] > 60:
+                still, since = look, now
+            elif now - since >= GAME_STILL_S and game.take(new):
+                still = None
+                if paint.winner(game.board) is None and len(game.board) < 9 and paint.to_move(game.board) == game.me:
+                    await self.tool_paint([f"{game.me.lower()} best"])
 
     async def _note_if_silent(self, utterance: int) -> None:
         """The service sent the words of a request and the model then sent
@@ -1942,6 +2464,10 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "window": self.tool_window,
+            "paint": self.tool_paint,
+            "look": self.tool_look,
+            "tap": self.tool_tap,
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -2018,6 +2544,8 @@ class LiveAgent:
             self._new_request_after_call = True
         self._utterance_open = False
         self._typed_t = self.s.clock.now()
+        self._early_heard = (self.user_inputs, text)
+        self._early_tried = self.user_inputs  # typed words go to the model whole
         await self.backend.send_text(text)
 
     def _timed(self, f: Found) -> None:
@@ -2679,7 +3207,8 @@ class LiveAgent:
                         act_frame = self.s.ring.newest()
                         if act_frame is not None:
                             seq_before = act_frame.seq
-                        out = await self.s.live_act([resolved])
+                        switched = await self._switch_to_open(resolved)
+                        out = [switched] if switched else await self.s.live_act([resolved])
                         status = out[-1] if out else "no result"
                         if not status.rstrip().endswith("(error: stale_target)") or attempt == STALE_RETRIES:
                             break

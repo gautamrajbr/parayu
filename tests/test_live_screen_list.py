@@ -77,6 +77,22 @@ def number(a, title):
 # ------------------------------------------------------------------ the list
 
 
+def test_reconnected_model_gets_a_full_current_list_even_if_the_screen_stayed_still():
+    a, _, _ = agent([SEND, CANCEL])
+
+    async def run():
+        assert await a.refresh_list()
+        a.backend.reconnects += 1
+        a.s.frames_held = "hidden"
+        assert not await a.refresh_list()
+        a.s.frames_held = None
+        assert await a.refresh_list(force=True)
+        assert not await a.refresh_list(force=True)
+        assert a.backend.contexts[1] == a.backend.contexts[0]
+
+    asyncio.run(run())
+
+
 def test_text_and_values_are_listed_long_enough_to_read_and_a_cut_is_marked():
     # The model reads the screen from the list alone while the picture stays
     # with the client: a note cut at 60 characters lost its third sentence.
@@ -413,7 +429,9 @@ def test_a_number_the_pushed_table_lacks_is_asked_for_before_it_is_called_gone()
     # Firefox on the Windows runner: the list held the page's button, the
     # table the client had pushed did not, and the click failed in 5 ms.
     store = ElementStore()
-    store.receive({"table": "t1", "frame_seq": 1, "frame": [1280, 831], "elements": [dict(SEND, n=7), dict(CANCEL, n=8)]})
+    store.receive(
+        {"table": "t1", "frame_seq": 1, "frame": [1280, 831], "elements": [dict(SEND, n=7), dict(CANCEL, n=8)]}
+    )
     a, calls, act = agent([SEND, CANCEL], store=store)
 
     async def run():
