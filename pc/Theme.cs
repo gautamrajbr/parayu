@@ -79,7 +79,7 @@ static class Theme {
     public static readonly Thickness PaperPadding=new Thickness(72);
     public const double PaperText=16;
     // ---- look and palette
-    // A: Checklist, amber signal (default). B: Margin note, warm paper and a teal pen.
+    // A: Checklist, blue signal (default). B: Margin note, warm paper and a teal pen.
     // C: Windows native, system fonts and the person's Windows accent colour.
     public static readonly string Look=ReadLook();
     public static Palette Current;
@@ -89,8 +89,8 @@ static class Theme {
     public static Func<string> Startup=delegate{return AppsUseLightTheme()?"light":"dark";};
 
     // Look A ("Flight Deck"), from DESIGN.md section 3: token, dark, light.
-    // Dark uses machined Cockpit Slate neutrals with Aviation Signal Amber;
-    // Light uses architectural Instrument Chalk with Signal Vermilion-Amber.
+    // Dark uses machined Cockpit Slate neutrals, light uses
+    // architectural Instrument Chalk, both with the flower's blue as the signal.
     // Every text pair passes WCAG 4.5:1 in both palettes (pc/tests/test_tokens.py).
     static readonly string[,] LookA={
         {"Ground",   "#0D0F12", "#F5F5F0"},
@@ -100,7 +100,7 @@ static class Theme {
         {"Ink",      "#F1F3F6", "#121417"},
         {"InkSoft",  "#9AA3B0", "#525962"},
         {"InkFaint", "#858F9D", "#606873"},
-        {"Signal",   "#FF9F10", "#C2410C"},
+        {"Signal",   "#3D9BFF", "#0B5CD6"},
         {"OnSignal", "#0D0F12", "#FFFFFF"},
     };
     // Look B overrides: warm paper and ink, the teal pen as the signal.
@@ -216,16 +216,16 @@ static class Theme {
     public static readonly TextStyle BodyStrong=new TextStyle(Sans,SizeBody,FontWeights.SemiBold);
     public static readonly TextStyle Small=new TextStyle(Sans,SizeSmall,FontWeights.Normal);
     public static readonly TextStyle ActivityLabel=new TextStyle(Sans,SizeFoot,FontWeights.SemiBold);
-    public static readonly TextStyle Pill=new TextStyle(Sans,SizeSmall,FontWeights.Medium);   // the pointer's label
+    public static readonly TextStyle Pill=new TextStyle(Sans,SizeSmall,FontWeights.Medium);   // the pill's state
     public static readonly TextStyle Figure=new TextStyle(Sans,SizeBody,FontWeights.Normal,true);
     public static readonly TextStyle StepNumber=new TextStyle(Sans,SizeSmall,FontWeights.SemiBold,true);
 
     // ---- spacing scale, shape, motion
     public const double S1=4, S2=8, S3=12, S4=16, S6=24, S8=32;
     // RadiusSurface also rounds the large buttons and the task field. RadiusPill: the pill
-    // (the companion while Live or Drive works) is a capsule, half its height; its buttons too.
+    // 's capsule is half its height, and its buttons too. RadiusBar: the idle bar.
     public static readonly CornerRadius RadiusControl=new CornerRadius(6), RadiusSurface=new CornerRadius(10),
-        RadiusPill=new CornerRadius(24), RadiusPillButton=new CornerRadius(16);
+        RadiusPill=new CornerRadius(16), RadiusPillButton=new CornerRadius(16), RadiusBar=new CornerRadius(24);
     // A tick box is 16 across, so the control radius would round it into a circle, which reads as a choice of one.
     public static readonly CornerRadius RadiusCheck=new CornerRadius(4);
     public static readonly Thickness Hairline=new Thickness(1), NoBorder=new Thickness(0), Rule=new Thickness(0,0,0,1),
@@ -234,7 +234,7 @@ static class Theme {
     // animations are off: Motion cross-fades words, Slide moves and resizes the pill (ease-out,
     // no bounce). PillLinger: how long the pill shows a result before the idle bar returns.
     public static readonly TimeSpan Motion=TimeSpan.FromMilliseconds(120), Slide=TimeSpan.FromMilliseconds(200),
-        PillLinger=TimeSpan.FromSeconds(3);
+        PillLinger=TimeSpan.FromSeconds(3), PillClose=TimeSpan.FromMilliseconds(400);   // the pointer left the pill: its details close
     // The Live level meter redraws this often (about 15 times a second); a step or pointer
     // move this recent makes the Live state "Working".
     public static readonly TimeSpan MeterTick=TimeSpan.FromMilliseconds(66), WorkingFor=TimeSpan.FromSeconds(2);
@@ -271,9 +271,7 @@ static class Theme {
         LargePad=new Thickness(S4+S1,0,S6,0), LargeTextPad=new Thickness(S6,0,S6,0),
         MeterGap=new Thickness(0,0,S4,0), MeterBarGap=new Thickness(0,0,S1,0),
         // The pill, and room around the companion for its one shadow (also the pill's gap to the taskbar).
-        WorkPad=new Thickness(S4,0,S2,0), WorkGap=new Thickness(0,0,S3,0), ShadowRoom=new Thickness(S4),
-        // The pointer's label: beside and below the ring.
-        PillPad=new Thickness(S2,S1,S2,S1), PillAt=new Thickness(S1,S4,0,0),
+        CapsulePad=new Thickness(S3,0,S1/2,0), CapsuleLift=new Thickness(0,-S2,0,0), DetailPad=new Thickness(S4,0,S2,0), WorkGap=new Thickness(0,0,S3,0), ShadowRoom=new Thickness(S4),
         // Settings: the gap above a section heading. The row above it ends with FieldRowPad's
         // 16, or with a check box row's 6 and CheckTail's 10, so every gap is 32.
         SectionTail=new Thickness(0,0,0,S4-S3/2);
@@ -288,8 +286,12 @@ static class Theme {
         HeadingLine=39, LargeHeight=54, FieldHeight=48, SendSize=32, TranscriptMax=48, ActivityLine=20, ReplyLine=23, FootHeight=28,
         VoiceToggleWidth=108,
         MeterHeight=34, BarMeterHeight=26, MeterBar=5, MeterMin=6, CompanionBarHeight=58,
-        // The pill: a capsule 48 high, as wide as its words need between 240 and 420, its buttons 32 high.
-        PillHeight=48, PillMinWidth=240, PillMaxWidth=420, PillButton=S8,
+        // The pill: the flower, a capsule 32 high under it, and on hover its details, 48 high and 320 wide.
+        FlowerSize=68, FlowerSmall=S8, FlowerRim=.022, FlowerGrow=.12,
+        PillHeight=S8, PillButton=S8, PillWidth=320, DetailHeight=48, StopDisc=20, StopSquare=7,
+        // Drive's own cursor: the arrow, its white edge, the room it and its click ring need,
+        // how small it gets on a click, and how far its path bows (a share of the distance).
+        CursorSize=24, CursorEdge=2, CursorRoom=72, CursorPressed=.8, CursorBow=.08,
         // Desks (features/Desks.cs): the window, a desk's tile (three fit the window) with its
         // live picture (a desk's page is 1280 x 800, so 272 x 170), and the window that shows
         // one desk at full size.
@@ -306,6 +308,26 @@ static class Theme {
             if(f.FieldType==typeof(double) || f.FieldType==typeof(CornerRadius) || f.FieldType==typeof(Thickness))r[f.Name]=f.GetValue(null);
         }
         r["FontSans"]=Sans;r["FontDisplay"]=Display;r["FontGlyphs"]=Glyphs;
+    }
+    // The flower and the cursor look the same in every palette, over any app.
+    static Color Hex(string value){return (Color)ColorConverter.ConvertFromString(value);}
+    static Brush Petals(){
+        var b=new RadialGradientBrush();
+        b.GradientStops.Add(new GradientStop(Hex("#8C7FDCFF"),0));
+        b.GradientStops.Add(new GradientStop(Hex("#E62F9BFF"),.55));
+        b.GradientStops.Add(new GradientStop(Hex("#F28CD3FF"),.82));
+        b.GradientStops.Add(new GradientStop(Hex("#FFE9F8FF"),1));
+        b.Freeze();return b;
+    }
+    public static readonly Brush FlowerFill=Petals(), FlowerEdge=Brush(Hex("#CCF4FCFF")), FlowerMark=Brush(Hex("#0A2A63")),
+        CursorInk=Brushes.Black, CursorRim=Brushes.White;
+    // The pill is light over any app, as the flower is: every token but the signal.
+    public static void Light(ResourceDictionary r){
+        var p=new Palette("light",false);
+        Fill(p,LookA);
+        if(Look=="B")Fill(p,LookB);
+        if(Look=="C")Fill(p,LookC);
+        foreach(var t in p.Checked().Tokens())if(t.Key!=Token.Signal && t.Key!=Token.OnSignal)r[t.Key]=t.Value;
     }
     // The one shadow in the app: under the companion bar (DESIGN.md section 9).
     public static System.Windows.Media.Effects.DropShadowEffect BarShadow(){

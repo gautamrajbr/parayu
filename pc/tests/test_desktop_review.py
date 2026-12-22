@@ -291,6 +291,46 @@ def test_drive_shows_the_cursor_just_before_each_pointer_step(emitted, mode, sho
     assert len(ws.sent) == 1
 
 
+def pointer_step(line="click 5 5", x=1000, y=50):
+    return json.dumps(
+        {
+            "type": "computer.commands",
+            "data": {"cmds": [{"cmd_id": "1", "line": line, "frame_seq": 8, "target": {"x": x, "y": y}}]},
+        }
+    )
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_the_cursor_arrives_before_the_step_goes_out(emitted, monkeypatch, stopped):
+    """With `cursor_glide` the step waits for the cursor's travel; a Stop during it sends nothing."""
+    from freefall_pc import activity as module
+
+    ws = Socket()
+    ctx = make_ctx(DESKTOP | {"mode": "drive", "cursor_glide": True})
+    activity = Activity(ws, ctx)
+    activity.frames = {8: {"seq": 8, "width": 1920, "height": 1080, "scale": 1.0, "display": 1}}
+    waits, real = [], asyncio.sleep
+
+    async def sleep(seconds):
+        if seconds:
+            assert [e["kind"] for e in emitted][-1] == "cursor" and len(ws.sent) == len(waits)
+            waits.append(seconds)
+            ctx.stopping = stopped
+        await real(0)
+
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+
+    async def run():
+        await activity.send(pointer_step())
+        if not stopped:
+            await activity.send(pointer_step(x=1100))
+            await activity.send(pointer_step(x=1100))  # already there: no wait
+
+    asyncio.run(run())
+    assert waits == ([0.32] if stopped else [0.32, 0.14])
+    assert len(ws.sent) == (0 if stopped else 3)
+
+
 @pytest.mark.parametrize("cleared", [True, False])
 def test_toolbar_checks_all_targets_before_delivery(emitted, cleared):
     from freefall_pc.features.toolbar import ready
@@ -561,6 +601,43 @@ def test_in_live_a_decline_is_a_not_done_row_and_never_an_error(emitted, monkeyp
     assert not [e for e in emitted if e["kind"] == "error"]
     (row,) = [e["text"] for e in emitted if e["kind"] == "declined"]
     assert row.endswith("(declined, or the review ran out of time)") and not ctx.stopping
+
+
+@pytest.mark.parametrize("value, runs", [(True, True), (False, False)])
+def test_never_ask_answers_for_the_person(emitted, monkeypatch, value, runs):
+    monkeypatch.setattr(review, "FRESH_S", 0.01)
+    ctx = make_ctx(dict(DESKTOP, never_ask=value))
+    assert asyncio.run(review.review(ctx, confirm())) is hooks.DROP
+    (session,) = ctx.hub.sessions
+    assert session.resolved == [("k1", runs)] and not [e for e in emitted if e["kind"] == "review"]
+    sent = {"type": "computer.commands", "data": {"cmds": [{"cmd_id": "c1"}, {"cmd_id": "c2"}]}}
+    assert review.bind(ctx, sent) is None  # nothing was reviewed: a batch goes out as any other
+
+
+def test_never_ask_needs_an_owner_session_and_a_yes_or_no(emitted):
+    ctx = make_ctx(dict(DESKTOP, never_ask=True), owner=False)
+    assert asyncio.run(review.review(ctx, confirm())) is hooks.DROP
+    assert [s.resolved for s in ctx.hub.sessions] == [[]]
+    with pytest.raises(ValueError):
+        review._yes_or_no("yes", {})
+
+
+@pytest.mark.parametrize(
+    "answer, asks_again",
+    [
+        (dict(approve=True, always=True), False),
+        (dict(approve=True), True),
+        (dict(approve=False, always=True), True),
+    ],
+)
+def test_never_ask_again_holds_from_that_answer_on(emitted, answer, asks_again):
+    async def run():
+        ctx = make_ctx()
+        review.answer(ctx, dict(id="guessed", approve=True, always=True))  # no open review: nothing changes
+        await answer_when_asked(ctx, emitted, lambda token: review.answer(ctx, dict(answer, id=token)))
+        return review._state(ctx)["never"]
+
+    assert asyncio.run(run()) is not asks_again
 
 
 @pytest.mark.parametrize("route", ["send", "deliver"])

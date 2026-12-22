@@ -33,26 +33,30 @@ partial class Desktop {
     bool dragArmed;
     int dock=1;
 
-    // While Live or Drive works the companion is the pill instead: a capsule centred above the
-    // taskbar with the meter or the state dot, "Listening · Notepad" over the words heard (or the
-    // step being done), and Mute and Stop, or one Stop. No other buttons (DESIGN.md section 6).
-    DockPanel workBar;
+    // While Live or Drive works the companion is the pill instead, at the top centre: the
+    // flower, under it a capsule with the state in a word or two and Stop, and, while the
+    // pointer is on it or there is something to read, its details: the app, the words heard
+    // or the result, and Mute, Type and Undo (DESIGN.md section 6).
+    StackPanel workBar;
+    Border capsule, details;
+    DispatcherTimer pillClose;
+    Flower workFlower;
     StackPanel workMeter, barBody;
-    Ellipse workDot;
-    TextBlock workMark, workState, workSep, workApp, workLine;
-    Button workWords, workMute, workUndo, workResume, workEnd;
+    Ellipse workDot;   // the flower's core: the signal colour while live
+    TextBlock workMark, workState, workApp, workLine;
+    Button workWords, workType, workMute, workUndo, workResume, workEnd;
     Border optionsRule;
     bool workTyping;   // the person opened the field to type to Live or change the task
-    bool pillTop;      // a planned click or typing target is under the pill's bottom place
-    bool pillHeld;     // the pointer is on the pill: its width waits, so nothing moves under it
+    bool pillTop=true; // false: a planned click or typing target is under the pill's top place
+    bool pillHeld;     // the pointer is on the pill: its details are open
     bool pillDone;     // a task ended: the pill shows the result line, then the idle bar returns
     string pillOutcome="", pillResult="", pillStep="", pillWordsKey="";
-    double pillWidth=Theme.PillMinWidth;
+    double pillWidth=Theme.FlowerSize;
     readonly DispatcherTimer pillLinger=new DispatcherTimer{Interval=Theme.PillLinger};
 
-    // The companion: a single bar (the live dot, the field, send), a fact line
+    // The companion: a single bar (the flower, the field, send), a fact line
     // under it (state, mode, app) and, when expanded, the reply and feature blocks.
-    // Same palette as the main window. No orb. One soft shadow under it, the only
+    // Same palette as the main window. One soft shadow under it, the only
     // shadow in the app, in the transparent room around the bar.
     void CreateCompanion(){
         // No taskbar button: the tray icon (App.cs) is the app's one place in the taskbar.
@@ -64,7 +68,7 @@ partial class Desktop {
         bubble.SetResourceReference(Window.FontFamilyProperty,"FontSans");bubble.FontSize=Theme.SizeBody;
         Ui.Paint(bubble,Window.ForegroundProperty,Token.Ink);
         bubble.SourceInitialized+=delegate{if(!Demo)SetWindowDisplayAffinity(new WindowInteropHelper(bubble).Handle,0x11);};
-        card=new Border{CornerRadius=Theme.RadiusSurface,BorderThickness=Theme.Hairline,Padding=Theme.SurfacePad,Cursor=Cursors.SizeAll,
+        card=new Border{CornerRadius=Theme.RadiusBar,BorderThickness=Theme.Hairline,Padding=Theme.SurfacePad,Cursor=Cursors.SizeAll,
             Width=Theme.CompanionWidth,HorizontalAlignment=HorizontalAlignment.Center};
         Ui.Paint(card,Border.BackgroundProperty,Token.Raised);Ui.Paint(card,Border.BorderBrushProperty,Token.Line);
         card.Effect=Theme.BarShadow();
@@ -90,9 +94,12 @@ partial class Desktop {
         // One line, 58 high with the card's padding, unless a long draft wraps.
         var bar=new DockPanel{MinHeight=Theme.CompanionBarHeight-Theme.SurfacePad.Top-Theme.SurfacePad.Bottom-Theme.Hairline.Top-Theme.Hairline.Bottom};
         body.Children.Add(bar);
-        liveDot=new Ellipse{Width=Theme.DotSize,Height=Theme.DotSize,Margin=Theme.After,VerticalAlignment=VerticalAlignment.Center};
-        bar.Children.Add(liveDot);
-        hideBar=Ui.Glyph("\uE711","Hide the companion",HideCompanion);
+        var sign=new Flower(Theme.FlowerSmall){Margin=Theme.After};liveDot=sign.Core;
+        bar.Children.Add(sign);
+        hideBar=Ui.Glyph("\uE711","Hide the companion",delegate{
+            if(workTyping && liveOn){ReturnToLiveBar();return;}
+            HideCompanion();
+        });
         chevron=Ui.Glyph("\uE70D","Show or hide the reply",delegate{Expand(!expanded);});
         submit=Ui.AsGlyph(Ui.Primary("\uE74A","Send",async delegate{await SubmitBar();}),"Send (Enter)");
         submit.Padding=Theme.NoBorder;submit.MinWidth=submit.MinHeight=0;submit.Width=submit.Height=Theme.SendSize;submit.VerticalAlignment=VerticalAlignment.Center;
@@ -149,7 +156,6 @@ partial class Desktop {
         target=Ui.Plain("Screen","Choose the app to share",ChooseTarget);target.Padding=Theme.NoBorder;target.MaxWidth=Theme.CompanionWidth/3;
         facts.Children.Add(Sep());facts.Children.Add(actionMode);facts.Children.Add(Sep());facts.Children.Add(target);
         foreach(var b in new[]{actionMode,target})b.FontSize=Theme.SizeSmall;
-        hideBar.ToolTip=summon==""?"Hide the companion":"Hide the companion ("+summon+" opens it again)";
         bubble.PreviewKeyDown+=FindAppKey;
         bubble.PreviewKeyDown+=QuestionKey;
         bubble.PreviewKeyDown+=async(s,e)=>{
@@ -159,6 +165,7 @@ partial class Desktop {
                 e.Handled=true;ClearMark();Silence();
                 if(pillDone){PillLingerEnd();return;}
                 if(workTyping){
+                    if(liveOn){ReturnToLiveBar();return;}
                     workTyping=false;
                     if(recording)EndVoice();
                     if(live)Disconnect("");
@@ -169,80 +176,110 @@ partial class Desktop {
         };
         bubble.Closing+=(s,e)=>{if(!closing){e.Cancel=true;HideCompanion();}};
     }
-    DockPanel CreateWorkBar(){
-        workBar=new DockPanel{Height=Theme.PillHeight-Theme.Hairline.Top-Theme.Hairline.Bottom,Cursor=Cursors.Arrow,Visibility=Visibility.Collapsed};
-        // The lead: the level meter while listening, the state dot otherwise, a mark when done.
-        // Only the meter and the dot take the signal colour.
-        var lead=new Grid{VerticalAlignment=VerticalAlignment.Center,Margin=Theme.WorkGap};
-        workMeter=new StackPanel{Orientation=Orientation.Horizontal,Height=Theme.BarMeterHeight,VerticalAlignment=VerticalAlignment.Center};
+    StackPanel CreateWorkBar(){
+        workBar=new StackPanel{Cursor=Cursors.Arrow,Visibility=Visibility.Collapsed};
+        Theme.Light(workBar.Resources);
+        workFlower=new Flower(Theme.FlowerSize);workDot=workFlower.Core;
+        workBar.Children.Add(workFlower);
+        // The capsule: a mark when done, the state, Stop as a round black button.
+        workMark=Ui.Text("",Theme.Small,Token.Ink);workMark.FontFamily=Theme.Glyphs;workMark.Margin=Theme.After;
+        workState=Ui.Text("Listening",Theme.Pill,Token.Ink);workState.Margin=Theme.After;
+        workResume=Ui.Plain("Resume","Resume task",PauseOrResume);workResume.Padding=Theme.GlyphPad;
+        workEnd=Ui.Plain("","Stop live voice",delegate{if(liveOn || livePending)StartOrEndLive();else Stop();});
+        var disc=new Ellipse{Width=Theme.StopDisc,Height=Theme.StopDisc};Ui.Paint(disc,Shape.FillProperty,Token.Ink);
+        var square=new Rectangle{Width=Theme.StopSquare,Height=Theme.StopSquare};Ui.Paint(square,Shape.FillProperty,Token.Raised);
+        var stop=new Grid();stop.Children.Add(disc);stop.Children.Add(square);
+        workEnd.Content=stop;
+        var row=new StackPanel{Orientation=Orientation.Horizontal};
+        foreach(var e in new UIElement[]{workMark,workState,workResume,workEnd})row.Children.Add(e);
+        capsule=new Border{Child=row,Height=Theme.PillHeight,CornerRadius=Theme.RadiusPill,Padding=Theme.CapsulePad,Margin=Theme.CapsuleLift,
+            HorizontalAlignment=HorizontalAlignment.Center};
+        Ui.Paint(capsule,Border.BackgroundProperty,Token.Raised);
+        workBar.Children.Add(capsule);
+
+        var more=new DockPanel();
+        workMeter=new StackPanel{Orientation=Orientation.Horizontal,Height=Theme.BarMeterHeight,VerticalAlignment=VerticalAlignment.Center,Margin=Theme.WorkGap};
         LiveMeterBars(workMeter,4,Theme.BarMeterHeight);
-        workDot=new Ellipse{Width=Theme.DotSize,Height=Theme.DotSize,VerticalAlignment=VerticalAlignment.Center};
-        Ui.Paint(workDot,Shape.FillProperty,Token.Signal);
-        workMark=Ui.Text("",Theme.Body,Token.Ink);workMark.FontFamily=Theme.Glyphs;
-        foreach(var e in new UIElement[]{workMeter,workDot,workMark})lead.Children.Add(e);
-        DockPanel.SetDock(lead,Dock.Left);workBar.Children.Add(lead);
-        // Stop: a quiet outlined button, 32 high. The signal colour stays on the meter and the dot.
-        workEnd=Ui.Secondary("Stop","Stop live voice",delegate{if(liveOn || livePending)StartOrEndLive();else Stop();});
+        DockPanel.SetDock(workMeter,Dock.Left);more.Children.Add(workMeter);
         workMute=Ui.Glyph("\uE720","Mute microphone",delegate{ToggleLiveMute();});
-        // Undo: an icon to the left of Mute, there only once Live has done a step it can take back.
+        workType=Ui.Glyph("\uE765","Type a Live request",EditWorkRequest);
+        // Undo: there only once Live has done a step it can take back.
         workUndo=Ui.Glyph("\uE7A7","Undo the last step",delegate{UndoLiveStep();});
-        workResume=Ui.Secondary("Resume","Resume task",PauseOrResume);
-        foreach(var b in new[]{workEnd,workMute,workUndo,workResume}){
-            b.Height=b.MinHeight=Theme.PillButton;b.VerticalAlignment=VerticalAlignment.Center;b.Margin=Theme.Before;
+        foreach(var b in new[]{workMute,workType,workUndo}){DockPanel.SetDock(b,Dock.Right);b.Margin=Theme.Before;more.Children.Add(b);}
+        foreach(var b in new[]{workMute,workType,workUndo,workEnd}){b.Width=b.MinWidth=Theme.PillButton;b.Padding=Theme.NoBorder;}
+        foreach(var b in new[]{workMute,workType,workUndo,workEnd,workResume}){
+            b.Height=b.MinHeight=Theme.PillButton;b.VerticalAlignment=VerticalAlignment.Center;
             b.Resources["RadiusControl"]=Theme.RadiusPillButton;   // concentric with the pill
-            DockPanel.SetDock(b,Dock.Right);workBar.Children.Add(b);
         }
-        workMute.Width=workMute.MinWidth=Theme.PillButton;workMute.Padding=Theme.NoBorder;
-        workUndo.Width=workUndo.MinWidth=Theme.PillButton;workUndo.Padding=Theme.NoBorder;
-        // The words: "Listening · Notepad" over what was heard (or the step). They are one
-        // quiet button: a click opens the field to type to Live or change the task.
-        workState=Ui.Text("Listening",Theme.Pill,Token.Ink);
-        workSep=Sep();workSep.Margin=Theme.Beside;
+        // The words: the app over what was heard (or the step). They are one quiet button:
+        // a click opens the field to type to Live or change the task.
         workApp=Ui.Text("",Theme.Small,Token.InkSoft);
-        var head=new StackPanel{Orientation=Orientation.Horizontal};
-        foreach(var t in new[]{workState,workSep,workApp})head.Children.Add(t);
         workLine=Ui.Text("",Theme.Body,Token.Ink);workLine.TextWrapping=TextWrapping.NoWrap;
         var words=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
-        words.Children.Add(head);words.Children.Add(workLine);
+        words.Children.Add(workApp);words.Children.Add(workLine);
         workWords=Ui.Plain("","Type instead",delegate{
             if(pillDone){Restore();return;}
-            if(liveOn || livePending?!liveOn:paused || cancelled)return;   // starting, paused or stopping: nothing to type to
-            workTyping=true;UpdateFloat();QuietBar(false);bubble.Activate();draft.Focus();
+            EditWorkRequest();
         });
         workWords.Content=words;workWords.Padding=Theme.NoBorder;workWords.MinWidth=workWords.MinHeight=0;
         workWords.HorizontalContentAlignment=HorizontalAlignment.Left;workWords.VerticalAlignment=VerticalAlignment.Center;
-        workBar.Children.Add(workWords);
-        // The width waits while the pointer is on the pill, so Mute and Stop stay under it.
-        card.MouseEnter+=delegate{pillHeld=true;};
-        card.MouseLeave+=delegate{pillHeld=false;if(workBar.IsVisible)ShowWorkBar();};
+        more.Children.Add(workWords);
+        details=new Border{Child=more,Height=Theme.DetailHeight,CornerRadius=Theme.RadiusBar,Padding=Theme.DetailPad,Margin=Theme.NoteGap,Visibility=Visibility.Collapsed};
+        Ui.Paint(details,Border.BackgroundProperty,Token.Raised);
+        workBar.Children.Add(details);
+
+        // The details open with the pointer on the pill and close a moment after it leaves, so
+        // it can cross the gap. Meanwhile the capsule does not shrink: Stop stays in place.
+        pillClose=new DispatcherTimer{Interval=Theme.PillClose};
+        pillClose.Tick+=delegate{
+            pillClose.Stop();
+            if(card.IsMouseOver)return;
+            pillHeld=false;capsule.MinWidth=0;
+            if(workBar.IsVisible)ShowWorkBar();
+        };
+        card.MouseEnter+=delegate{
+            pillClose.Stop();
+            if(pillHeld)return;
+            pillHeld=true;capsule.MinWidth=capsule.ActualWidth;
+            if(workBar.IsVisible)ShowWorkBar();
+        };
+        card.MouseLeave+=delegate{pillClose.Start();};
         pillLinger.Tick+=delegate{PillLingerEnd();};
         return workBar;
     }
-    // The pill for the state now: listening (meter, Listening · app, what was heard, Mute, Stop),
-    // muted, working in Drive (dot, Working · app, the step, Stop), paused, or done (the result).
-    // Its height never changes between them; its width follows the words, eased.
+    void EditWorkRequest(){
+        if(liveOn || livePending?!liveOn:paused || cancelled)return;
+        workTyping=true;UpdateFloat();QuietBar(false);bubble.Activate();draft.Focus();
+        draft.CaretIndex=draft.Text.Length;
+    }
+    void ReturnToLiveBar(){
+        workTyping=false;QuietBar(barAside);UpdateFloat();
+        if(barAside)GiveFocusBack();
+    }
+    // The pill for the state now: listening, muted, a step under way, paused, or done.
+    // The capsule never moves when the details open under it.
     void ShowWorkBar(){
         if(workBar==null)return;
         bool voice=liveOn || livePending;
         bool work=barAside && (voice || Busy || paused || pillDone) && !workTyping;
         bool was=workBar.Visibility==Visibility.Visible;
         barBody.Visibility=Show(!work);workBar.Visibility=Show(work);
-        card.Padding=work?Theme.WorkPad:Theme.SurfacePad;
-        card.CornerRadius=work?Theme.RadiusPill:Theme.RadiusSurface;
-        card.Height=work?Theme.PillHeight:Double.NaN;
+        card.Padding=work?Theme.NoBorder:Theme.SurfacePad;
+        card.BorderThickness=work?Theme.NoBorder:Theme.Hairline;
+        if(work)card.Background=Brushes.Transparent;else Ui.Paint(card,Border.BackgroundProperty,Token.Raised);
         if(!work){if(was)PositionBar();return;}
         bool done=pillDone && !voice && !Busy && !paused;
         bool muted=voice && liveOn && liveMuted;
         string state=done?pillOutcome:voice?(liveOn?liveWord:"Starting"):Busy && cancelled?(paused?"Pausing":"Stopping"):paused?"Paused":"Working";
         string app=done?"":SharedName();
-        workState.Text=state;
+        workState.Text=pillStep!="" && (state=="Working")?pillStep:state;
         workApp.Text=muted && app!=""?app+" still shared":app;
-        workApp.Visibility=workSep.Visibility=Show(app!="");
-        // The lead: meter while the microphone is open, a mark when done, else the dot.
+        workApp.Visibility=Show(app!="");
+        // The meter while the microphone is open, a mark when done; the flower's core while live.
         workMeter.Visibility=Show(voice && liveOn && !liveMuted);
         workMark.Text=done?(pillOutcome=="Done"?"\uE73E":"\uE7BA"):"";
         workMark.Visibility=Show(done);
-        workDot.Visibility=Show(!done && workMeter.Visibility!=Visibility.Visible);
+        Ui.Paint(workDot,Shape.FillProperty,done?Token.InkFaint:Token.Signal);
         LiveMeterDraw(workMeter);
         // The second line: what was heard, the reply, the step, or the result.
         bool reply=voice && liveShowReply && (liveWord=="Speaking" || !cfg.LiveSpeak) && !String.IsNullOrWhiteSpace(SaidReply.Text);
@@ -251,20 +288,21 @@ partial class Desktop {
         else if(voice && ConnectionStep!=""){line=ConnectionStep;kind="connecting";}
         else if(muted){line="";kind="muted";}
         else if(voice){line=reply?SaidReply.Text:liveHeard;kind=reply?"reply":"heard";if(String.IsNullOrWhiteSpace(line)){line="Say what you want done";kind="prompt";}}
-        else if(pillStep!="" && Busy){line=pillStep;kind="step";}
         else{line=currentTask;kind="task";}
         line=(line??"").Trim();
         workLine.ToolTip=line.Length>0?line:null;
         workLine.Visibility=Show(line.Length>0);
+        // The details show what must be read (a result, a reply that is not spoken) on their own.
+        details.Visibility=Show(pillHeld || kind=="result" && line.Length>0 || kind=="reply" && !cfg.LiveSpeak);
         // The controls: Mute and Stop while listening, one Stop while working, Resume when paused.
         workMute.Visibility=Show(voice && liveOn);
+        workType.Visibility=Show(liveOn);
         if(liveMuted)Ui.Paint(workMute,Control.BackgroundProperty,Token.Line);else workMute.Background=Brushes.Transparent;
         NameMicButton(workMute);
         workUndo.Visibility=Show(voice && liveOn && liveUndoCount>0);
         workResume.Visibility=Show(!voice && paused && !done);
         workResume.IsEnabled=PauseTask.IsEnabled;
         workEnd.Visibility=Show(!done);
-        workEnd.Content="Stop";
         workEnd.ToolTip=voice?"Stop live voice":"Stop task";
         System.Windows.Automation.AutomationProperties.SetName(workEnd,(string)workEnd.ToolTip);
         string action=done?"Open the full activity":voice?"Type instead":"Change the task";
@@ -277,17 +315,16 @@ partial class Desktop {
         FitPill(line,kind=="heard" || kind=="task");
         if(!was)PositionBar();
     }
-    // The pill's width: what its words need, between PillMinWidth and PillMaxWidth. A line
-    // that does not fit is cut at a word: the person's own words (heard, or the task) keep
-    // their newest words ("…a shopping list"), anything else keeps its start. While the
-    // pointer is on the pill the width waits, so nothing moves under it.
+    // The pill's width: its details' while they show, else what the flower and capsule need.
+    // A line that does not fit the details is cut at a word: the person's own words (heard,
+    // or the task) keep their newest words ("…a shopping list"), anything else keeps its start.
     void FitPill(string line,bool theirs){
         var inf=new Size(Double.PositiveInfinity,Double.PositiveInfinity);
         string words=String.Join(" ",line.Split((char[])null,StringSplitOptions.RemoveEmptyEntries));
         workLine.Text=theirs && words.Length>0?Quoted(words):words;
-        workBar.Measure(inf);workWords.Measure(inf);workLine.Measure(inf);
-        double chrome=card.Padding.Left+card.Padding.Right+card.BorderThickness.Left+card.BorderThickness.Right;
-        double room=Theme.PillMaxWidth-chrome-(workBar.DesiredSize.Width-workWords.DesiredSize.Width);
+        var more=(FrameworkElement)details.Child;
+        more.Measure(inf);workWords.Measure(inf);workLine.Measure(inf);capsule.Measure(inf);
+        double room=Theme.PillWidth-details.Padding.Left-details.Padding.Right-(more.DesiredSize.Width-workWords.DesiredSize.Width);
         int n=words.Length;
         while(n>2 && room>0 && workLine.DesiredSize.Width>room){
             n=Math.Max(2,Math.Min(n-1,(int)(n*room/workLine.DesiredSize.Width)));
@@ -295,9 +332,8 @@ partial class Desktop {
             workLine.Text=theirs?Quoted(cut):cut;
             workLine.Measure(inf);
         }
-        workBar.Measure(inf);
-        double want=DisplayLayout.Fit(workBar.DesiredSize.Width+chrome,Theme.PillMinWidth,Theme.PillMaxWidth);
-        if(pillHeld && workBar.IsVisible)return;
+        workBar.InvalidateMeasure();
+        double want=details.Visibility==Visibility.Visible?Theme.PillWidth:DisplayLayout.Fit(capsule.DesiredSize.Width,Theme.FlowerSize,Theme.PillWidth);
         if(Math.Abs(want-pillWidth)<0.5)return;
         pillWidth=want;
         if(workBar.IsVisible && bubble.IsVisible)PositionBar();
@@ -392,8 +428,8 @@ partial class Desktop {
     }
     // Before a batch of planned clicks or typing in Drive. A capture-excluded companion is
     // still a real window for hit testing, so the pill keeps clear of every point: it slides
-    // to the top centre of its work area when a point is under its bottom place, and back
-    // when the bottom is clear. The worker hears back once the pill has stopped, from where
+    // to the bottom centre of its work area when a point is under its top place, and back
+    // when the top is clear. The worker hears back once the pill has stopped, from where
     // it really is (physical pixels, Overlay.Rect), never from where it was meant to go.
     void MoveBarClear(System.Collections.IList points,Action<bool> reply){
         if(!Floating){reply(true);return;}
@@ -418,11 +454,11 @@ partial class Desktop {
         bool was=pillTop;
         Func<bool,ScreenArea> placed=delegate(bool top){
             pillTop=top;
-            var at=DockAt(bubble.Width,bubble.ActualHeight);
+            var at=DockAt(bubble.Width,DockHeight());
             pillTop=was;
             return pill(at.X-bubble.Left,at.Y-bubble.Top);
         };
-        bool next=clearOf(placed(false))?false:clearOf(placed(true))?true:was;
+        bool next=clearOf(placed(true))?true:clearOf(placed(false))?false:was;
         if(next==was && !Gliding){answer();return;}
         pillTop=next;
         PositionBar(answer);
@@ -432,9 +468,13 @@ partial class Desktop {
     void PositionBar(){PositionBar(null);}
     void PositionBar(Action done){
         bool pill=workBar!=null && workBar.Visibility==Visibility.Visible;
-        double height=pill?Theme.PillHeight+Theme.ShadowRoom.Top+Theme.ShadowRoom.Bottom:bubble.ActualHeight;
-        var at=DockAt(bubble.Width,height);
+        var at=DockAt(bubble.Width,DockHeight());
         Glide(at.X,at.Y,pill?pillWidth:Theme.CompanionWidth,1,done);
+    }
+    // The pill keeps room for its details, so opening them at the bottom moves nothing.
+    double DockHeight(){
+        if(workBar==null || workBar.Visibility!=Visibility.Visible)return bubble.ActualHeight;
+        return Theme.ShadowRoom.Top+Theme.FlowerSize+Theme.CapsuleLift.Top+Theme.PillHeight+Theme.NoteGap.Top+Theme.DetailHeight+Theme.ShadowRoom.Bottom;
     }
     // The self-test: let any move end, then wait for layout.
     async Task PillSettled(){
@@ -477,6 +517,7 @@ partial class Desktop {
     async Task SubmitBar(){
         if(speech!=null || reviewing || replacing || paused || previewCancel!=null || String.IsNullOrWhiteSpace(draft.Text))return;
         workTyping=false;
+        if(liveOn && LiveTyped(draft.Text))return;
         if(Busy){
             if(CorrectTask(draft.Text))return;  // a change of the running task (features/Correction.cs)
         }
@@ -533,11 +574,12 @@ partial class Desktop {
         UpdateAskKey();
         if(bubble==null || closing)return;
         SyncDraft();
+        bool liveDraft=liveOn && workTyping;
         Caption(Captioned(paused?"Paused":recording?"Listening":Busy?currentTask:lastError!=""?"Problem":cancelled?"Stopped":finished?"Done":"Ready",
             paused?StateAttention:recording?StateListening:Busy?StateBusy:lastError!=""?StateAttention:StateIdle));
         // Live: the dot, the state and Stop take the signal colour; Stop is the one filled button.
-        halt.Visibility=Show(Busy || paused || previewCancel!=null);
-        barPause.Visibility=PauseTask.Visibility;barPause.Content=PauseTask.Content;barPause.IsEnabled=PauseTask.IsEnabled;
+        halt.Visibility=Show(!liveDraft && (Busy || paused || previewCancel!=null));
+        barPause.Visibility=liveDraft?Visibility.Collapsed:PauseTask.Visibility;barPause.Content=PauseTask.Content;barPause.IsEnabled=PauseTask.IsEnabled;
         draft.IsEnabled=listen.IsEnabled=!paused && !(Busy && cancelled) && previewCancel==null;
         UpdateSubmit();
         Ui.Role(submit,Busy || paused?Ui.RolePlain:Ui.RolePrimary);
@@ -550,11 +592,21 @@ partial class Desktop {
         actionMode.IsEnabled=target.IsEnabled=!Busy && !paused && !Demo;
         result.Text=lastError!=""?lastError:response;openReply.Visibility=Show(result.Text.Length>0);
         System.Windows.Automation.AutomationProperties.SetHelpText(openReply,result.Text);
-        watermark.Text=Busy?"Change the task":finished?"Ask a follow-up":"Ask Jump Master";
+        watermark.Text=liveOn?"Type a Live request":Busy?"Change the task":finished?"Ask a follow-up":"Ask Jump Master";
         if(recording)Ui.Paint(listen,Control.BackgroundProperty,Token.Line);else listen.Background=Brushes.Transparent;
         // One voice button: Live when a Live key is saved, the microphone for dictation otherwise.
-        listen.Visibility=Show(!LiveReady || recording);
-        LiveControls();LiveBarShow();ShowWorkBar();
+        listen.Visibility=Show(!liveDraft && (!LiveReady || recording));
+        LiveControls();LiveBarShow();
+        panel.Visibility=Show(expanded && !liveDraft);chevron.Visibility=Show(!liveDraft);
+        if(liveDraft){
+            connect.Visibility=Visibility.Collapsed;
+            Caption(liveWord);
+        }
+        string dismiss=liveDraft?"Back to Live":"Hide the companion";
+        hideBar.Content=liveDraft?"\uE70E":"\uE711";
+        hideBar.ToolTip=!liveDraft && summon!=""?dismiss+" ("+summon+" opens it again)":dismiss;
+        System.Windows.Automation.AutomationProperties.SetName(hideBar,dismiss);
+        ShowWorkBar();
         string action=liveOn?"Send to Live":Busy?"Change task":"Send";
         submit.ToolTip=action+" (Enter). Shift + Enter starts a new line.";
         System.Windows.Automation.AutomationProperties.SetName(submit,action);

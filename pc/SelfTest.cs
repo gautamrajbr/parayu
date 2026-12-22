@@ -134,9 +134,9 @@ partial class Desktop {
         var reviewTexts=FindAll<TextBlock>(actionReview).Where(t=>t.IsVisible).Select(t=>t.Text??"").ToList();
         if(!reviewTexts.Contains("Send draft?") || !reviewTexts.Contains("Visible fields\nrecipient@example.test") ||
            !reviewTexts.Any(t=>t.EndsWith("If you do nothing, this is declined in "+ReviewSeconds+" seconds.")) ||
-           FindAll<Button>(actionReview).Count(b=>b.IsVisible)!=3 ||
-           new[]{"Stop task","Decline","Allow once"}.Any(label=>!reviewTexts.Contains(label)))
-            throw new Exception(reviewName+": the review does not ask the step as a question with the same three buttons: "+String.Join(" | ",reviewTexts));
+           FindAll<Button>(actionReview).Count(b=>b.IsVisible)!=4 ||
+           new[]{"Stop task","Decline","Allow once","Never ask me again"}.Any(label=>!reviewTexts.Contains(label)))
+            throw new Exception(reviewName+": the review does not ask the step as a question with the same four buttons: "+String.Join(" | ",reviewTexts));
         Decide(false);
         if(reviewing || challenge!=null || actionReview!=null)throw new Exception("Review did not close.");
 
@@ -241,9 +241,9 @@ partial class Desktop {
     async Task LookLive(){
         Restore();Back();
         var savedMic=newLiveMicrophone;var savedSpeaker=newLiveSpeaker;
-        bool savedTried=cfg.LiveTried, savedSpeak=cfg.LiveSpeak;
+        bool savedTried=cfg.LiveTried, savedSpeak=cfg.LiveSpeak, savedStartMuted=cfg.LiveStartMuted;
         try{
-            cfg.LiveTried=false;cfg.LiveSpeak=true;
+            cfg.LiveTried=false;cfg.LiveSpeak=true;cfg.LiveStartMuted=false;
             newLiveMicrophone=delegate{return new WavMicrophone(new byte[0],false);};
             newLiveSpeaker=delegate{return new NullSpeaker();};
             OpenLive();
@@ -282,18 +282,23 @@ partial class Desktop {
             SetBarAside(true);
             LiveMeterDraw(workMeter);
             await PillSettled();
+            // At rest: the flower, the state and Stop. The pointer on it opens the details.
+            if(!workFlower.IsVisible || !workEnd.IsVisible || details.IsVisible)throw new Exception("Live: the pill at rest shows more than the flower, the state and Stop");
+            LookPill("companion-rest",true);
+            double stopX=workEnd.TranslatePoint(new Point(),bubble).X;
+            pillHeld=true;ShowWorkBar();await PillSettled();
+            if(Math.Abs(stopX-workEnd.TranslatePoint(new Point(),bubble).X)>1)throw new Exception("Stop moved when the details opened");
             if(!workBar.IsVisible || barBody.IsVisible || workState.Text!="Listening")throw new Exception("Live: the companion does not show the pill");
             if(!workApp.IsVisible || workApp.Text!=SharedName() || workApp.Text=="")throw new Exception("Live: the pill does not name what is shared: "+workApp.Text);
             if(!workLine.Text.Contains("shopping list"))throw new Exception("Live: the pill does not show what was heard: "+workLine.Text);
-            if(!workMute.IsVisible || !workEnd.IsVisible || (string)workEnd.Content!="Stop" || (string)workEnd.ToolTip!="Stop live voice" ||
+            if(!workMute.IsVisible || !workEnd.IsVisible || (string)workEnd.ToolTip!="Stop live voice" ||
                System.Windows.Automation.AutomationProperties.GetName(workEnd)!="Stop live voice" || workResume.IsVisible)
                 throw new Exception("Live: the pill's controls are not the microphone and Stop");
             LookPill("companion-live",true);
-            CheckPillPlace(false);
+            CheckPillPlace(true);
             // Mute with the pointer on the pill: nothing moves under it.
-            pillHeld=true;
             double muteX=workMute.TranslatePoint(new Point(),bubble).X;
-            try{ToggleLiveMute();await PillSettled();}finally{pillHeld=false;}
+            ToggleLiveMute();await PillSettled();
             if(Math.Abs(muteX-workMute.TranslatePoint(new Point(),bubble).X)>1)throw new Exception("Mute moved under the pointer");
             if(workState.Text!="Muted" || workMeter.IsVisible || workApp.Text!=SharedName()+" still shared" ||
                !Status.Text.Contains("Mic off") || Headline.Text!="Muted" ||
@@ -304,13 +309,39 @@ partial class Desktop {
             ToggleLiveMute();await PillSettled();
             if(workState.Text!="Listening" || !workMeter.IsVisible || !Status.Text.Contains("your voice") ||
                !workLine.Text.Contains("shopping list"))throw new Exception("Unmuting did not restore the conversation");
+            pillHeld=false;ShowWorkBar();
             await CheckPillClear();
+            pillHeld=true;ShowWorkBar();await Settle();
+            if(!workType.IsVisible)throw new Exception("The Live keyboard control is missing");
+            workType.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(!workTyping || !draft.IsVisible || !liveOn || halt.IsVisible || panel.IsVisible)
+                throw new Exception("Typing did not open the Live composer");
+            Dispatch(new Dictionary<string,object>{{"kind","live_reconnecting"},{"active",true}});
+            Prompt.Text="Move the legend";
+            await SubmitBar();
+            if(!workTyping || !liveOn || draft.Text!="Move the legend" || liveWord!="Reconnecting")
+                throw new Exception("A reconnect lost the Live draft or its status");
+            hideBar.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(workTyping || Prompt.Text!="Move the legend" || !workEnd.IsVisible)
+                throw new Exception("Returning to Live lost the draft or Stop control");
+            Prompt.Clear();
+            Dispatch(new Dictionary<string,object>{{"kind","live_reconnecting"},{"active",false}});
+            if(!workType.IsVisible || workState.Text!="Listening")throw new Exception("The Live pill did not recover");
             SetBarAside(false);
             Restore();
+            CloseLive();cfg.LiveStartMuted=true;
+            int micOpens=0;var microphone=newLiveMicrophone;
+            newLiveMicrophone=delegate{micOpens++;return microphone();};
+            OpenLive();
+            if(!liveMuted || micOpens!=0 || !LiveTyped("Show the legend") || liveEarlyText.Count!=1)
+                throw new Exception("Starting muted must accept typing without opening the microphone");
+            ToggleLiveMute();
+            if(liveMuted || micOpens!=1)throw new Exception("Unmute did not open the microphone");
         }finally{
+            pillHeld=false;
             CloseLive();
             newLiveMicrophone=savedMic;newLiveSpeaker=savedSpeaker;
-            cfg.LiveTried=savedTried;cfg.LiveSpeak=savedSpeak;liveFirstSession=false;
+            cfg.LiveTried=savedTried;cfg.LiveSpeak=savedSpeak;cfg.LiveStartMuted=savedStartMuted;liveFirstSession=false;
             Back();
         }
         if(liveOn || LiveMeter.IsVisible || Said.IsVisible || !TryBlock.IsVisible)throw new Exception("Live: the home screen did not go back to its first state");
@@ -348,10 +379,12 @@ partial class Desktop {
         var running=Run();
         SetBarAside(true);
         GlideFinish();
-        if(!Busy || workState.Text!="Working" || workApp.Text!=SharedName() || workApp.Text=="" ||
-           workMute.IsVisible || workResume.IsVisible || !workEnd.IsVisible || (string)workEnd.Content!="Stop")
+        if(!Busy || details.IsVisible || workState.Text!="Working" || workApp.Text!=SharedName() || workApp.Text=="" ||
+           workMute.IsVisible || workResume.IsVisible || !workEnd.IsVisible || (string)workEnd.ToolTip!="Stop task")
             throw new Exception("While working, the pill does not show the state, what is shared and one stop control: "+workState.Text+" · "+workApp.Text);
         LookPill("companion-working",true);
+        PillStep("click 10 10");
+        if(workState.Text!="Clicking")throw new Exception("The pill does not name the step: "+workState.Text);
         Stop();await running;
         if(barAside || workBar.IsVisible)throw new Exception("After Stop the pill did not give way to the idle bar at once");
         // Done: the result line in the pill's own place and height, then the idle bar.
@@ -392,9 +425,9 @@ partial class Desktop {
         }
     }
 
-    // The pill (Companion.cs ShowWorkBar): a capsule 48 high and 240 to 420 wide, no filled
-    // button (Stop and End are quiet outlined buttons at least 32 high), the word budget, and
-    // the signal colour only on the meter or the state dot, and only while something is live.
+    // The pill (Companion.cs ShowWorkBar): the flower over a capsule 32 high, no filled
+    // button (each at least 32 high), the word budget, and the signal colour only on the
+    // meter or the flower's core, and only while something is live.
     void LookPill(string state,bool live){
         GlideFinish();
         string name=Theme.Look+"-"+Theme.Current.Name+"-"+state;
@@ -404,10 +437,10 @@ partial class Desktop {
         int words=Words(bubble);
         CheckLog(name+": "+words+" words (budget "+CompanionWords+"), "+card.ActualWidth.ToString("0")+" wide");
         if(words>CompanionWords)throw new Exception(name+": "+words+" words, over the budget of "+CompanionWords);
-        if(card.ActualWidth<Theme.PillMinWidth-0.5 || card.ActualWidth>Theme.PillMaxWidth+0.5)
-            throw new Exception(name+": the pill is "+card.ActualWidth+" wide, not "+Theme.PillMinWidth+" to "+Theme.PillMaxWidth);
-        if(Math.Abs(card.ActualHeight-Theme.PillHeight)>0.5 || Math.Abs(card.CornerRadius.TopLeft-card.ActualHeight/2)>0.5)
-            throw new Exception(name+": the pill is not a capsule "+Theme.PillHeight+" high: "+card.ActualHeight);
+        if(card.ActualWidth<Theme.FlowerSize-0.5 || card.ActualWidth>Theme.PillWidth+0.5)
+            throw new Exception(name+": the pill is "+card.ActualWidth+" wide, not "+Theme.FlowerSize+" to "+Theme.PillWidth);
+        if(Math.Abs(capsule.ActualHeight-Theme.PillHeight)>0.5 || Math.Abs(capsule.CornerRadius.TopLeft-capsule.ActualHeight/2)>0.5)
+            throw new Exception(name+": the pill is not a capsule "+Theme.PillHeight+" high: "+capsule.ActualHeight);
         double middle=card.TranslatePoint(new Point(card.ActualWidth/2,0),bubble).X;
         if(Math.Abs(middle-bubble.ActualWidth/2)>1)throw new Exception(name+": the pill is not centred in its window");
         foreach(var b in new[]{workEnd,workMute,workUndo,workResume})
@@ -420,12 +453,12 @@ partial class Desktop {
     // The pill's window sits centred on its work area, at the bottom or the top (DisplayLayout.Pill).
     void CheckPillPlace(bool top){
         if(pillTop!=top)throw new Exception("The pill is "+(pillTop?"at the top":"at the bottom")+", want the "+(top?"top":"bottom"));
-        var want=DockAt(bubble.Width,bubble.ActualHeight);
+        var want=DockAt(bubble.Width,DockHeight());
         if(Math.Abs(bubble.Left-want.X)>1 || Math.Abs(bubble.Top-want.Y)>1)
             throw new Exception("The pill is at "+bubble.Left+", "+bubble.Top+", want "+want);
     }
-    // A planned click under the pill: it slides to the top centre and says it is clear only
-    // once it has stopped there; a click elsewhere brings it back to the bottom.
+    // A planned click under the pill: it slides to the bottom centre and says it is clear only
+    // once it has stopped there; a click elsewhere brings it back to the top.
     async Task CheckPillClear(){
         var box=Overlay.Rect(new System.Windows.Interop.WindowInteropHelper(bubble).Handle);
         if(box==null)return;
@@ -435,15 +468,15 @@ partial class Desktop {
         for(int i=0;i<60 && answers.Count==0;i++)await Task.Delay(16);
         if(answers.Count!=1 || !answers[0])throw new Exception("The pill did not clear a click under it");
         await PillSettled();
-        CheckPillPlace(true);
+        CheckPillPlace(false);
         var after=Overlay.Rect(new System.Windows.Interop.WindowInteropHelper(bubble).Handle);
         if(after!=null && after.Contains(box.CenterX,box.CenterY))throw new Exception("The pill still covers the click");
         answers.Clear();
         MoveBarClear(new List<object>{new List<object>{after==null?0:after.CenterX,after==null?0:after.CenterY}},answers.Add);
         for(int i=0;i<60 && answers.Count==0;i++)await Task.Delay(16);
-        if(answers.Count!=1 || !answers[0])throw new Exception("The pill did not go back to the bottom");
+        if(answers.Count!=1 || !answers[0])throw new Exception("The pill did not go back to the top");
         await PillSettled();
-        CheckPillPlace(false);
+        CheckPillPlace(true);
     }
     // The idle bar: one line, 58 high, the fact line only when it says more than Ready.
     void CheckIdleBar(){

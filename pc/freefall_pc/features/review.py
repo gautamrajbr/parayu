@@ -26,6 +26,11 @@ without an app). There the review is asked with what is known: the step, and
 the visible fields only when a fresh table arrived in time. An approved step
 still has to come back alone with the same id, and goes out without
 `reviewed_seq`.
+
+The person can turn the questions off (pc/features/NeverAsk.cs): request
+field `never_ask`, or `"always": true` in an answer, which holds until the
+worker ends. Every step the gate would ask about then runs like one it allows;
+what the gate denies stays denied.
 """
 import asyncio
 import re
@@ -47,6 +52,14 @@ DESTINATION = re.compile(r"^\s*(to|recipients?|send to|cc|bcc|address|e-?mail( a
 SECRET = re.compile(r"pass(word|code|phrase)?|\bpin\b|secret|token|\bkey\b|cvv|cvc|security code|card number|one-time", re.I)
 
 
+def _yes_or_no(value, req):
+    if not isinstance(value, bool):
+        raise ValueError("Choose whether Jump Master asks before risky steps.")
+
+
+hooks.request_field("never_ask", validate=_yes_or_no)
+
+
 def reply(packet):
     """An answer from the UI. Anything but a known, open challenge is ignored."""
     if not isinstance(packet, dict) or not isinstance(packet.get("id"), str):
@@ -58,6 +71,8 @@ def reply(packet):
 
 @hooks.on_op("review")
 def answer(ctx, msg):
+    if isinstance(msg, dict) and msg.get("id") in _pending and msg.get("approve") is True and msg.get("always") is True:
+        _state(ctx)["never"] = True
     reply(msg)
 
 
@@ -88,7 +103,7 @@ async def ask(ctx, summary, region, where=None):
 
 
 def _state(ctx):
-    return ctx.state.setdefault("review", {"latest": None, "elements": [], "reviewed": {},
+    return ctx.state.setdefault("review", {"latest": None, "elements": [], "reviewed": {}, "never": False,
                                            "fresh": asyncio.Event()})
 
 
@@ -168,6 +183,9 @@ async def review(ctx, event):
             ctx.stop()
             return hooks.DROP
         s = _state(ctx)
+        if s["never"] or ctx.request.get("never_ask") is True:
+            session.resolve(key, True)
+            return hooks.DROP
         bound = _bound(ctx)
         approved = unreadable = False
         try:

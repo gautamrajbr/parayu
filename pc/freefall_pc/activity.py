@@ -187,7 +187,6 @@ class Activity:
         for item in out:
             if not await self.dispatch_ready(item):
                 return
-            self.cursor(item)
             await self.ws.send(json.dumps(item) if changed else msg)
             self.project(item)
 
@@ -221,6 +220,9 @@ class Activity:
         """Check both command routes after any asynchronous toolbar work."""
         if self.ctx.stopping or not await self.toolbar_ready(event):
             return False
+        travel = self.cursor(event)
+        if travel:
+            await asyncio.sleep(travel / 1000)
         if not await self.commands_enabled():
             return False
         correction = self.ctx.state.get("correction", {})
@@ -283,9 +285,13 @@ class Activity:
         return (round(region[0] + (x + 0.5) * region[2] / w), round(region[1] + (y + 0.5) * region[3] / h))
 
     def cursor(self, event):
-        """Drive: tell the UI where the real pointer goes, just before the client moves it."""
+        """Drive: tell the UI where the real pointer goes, just before the client moves it.
+        Returns the milliseconds its cursor needs to reach the batch's first target."""
         if self.ctx.request.get("mode") != "drive" or event.get("type") != "computer.commands":
-            return
+            return 0
+        from .features.cursor_glide import travel_ms
+
+        first = None
         for cmd in (event.get("data") or {}).get("cmds") or []:
             if not isinstance(cmd, dict) or not isinstance(cmd.get("line"), str):
                 continue
@@ -294,7 +300,10 @@ class Activity:
                 continue
             at = self.screen_point(cmd)
             if at is not None:
-                events.report("cursor", "", x=at[0], y=at[1], state=verb)
+                ms = travel_ms(self.ctx, at)
+                first = ms if first is None else first
+                events.report("cursor", "", x=at[0], y=at[1], state=verb, ms=ms)
+        return first or 0
 
     def project(self, event):
         kind, data = event["type"], event["data"]

@@ -310,6 +310,12 @@ static class LiveRuleChecks {
         var scaled=new MonitorArea(new Box(0,0,3000,2000),new Box(0,0,3000,2000),new Box(0,0,3000,1950),1.5,1.5,true);
         m=LiveRules.MarkerAt(new[]{scaled},1500,1000,20);
         expect(m!=null && m.SameAs(new Box(990,656.67,20,20),0.01),"150% primary: "+m);
+        var g=LiveRules.GlideAt(10,20,410,20,0,.08);
+        expect(g.X==10 && g.Y==20,"the cursor starts where it was");
+        g=LiveRules.GlideAt(10,20,410,20,.5,.08);
+        expect(Math.Abs(g.X-210)<0.01 && Math.Abs(g.Y-(20-32))<0.01,"the cursor's path bows: "+g.X+","+g.Y);
+        g=LiveRules.GlideAt(10,20,410,20,1,.08);
+        expect(Math.Abs(g.X-410)<0.01 && Math.Abs(g.Y-20)<0.01,"the cursor ends on its target");
         expect(LiveRules.MarkerAt(all,5000,5000,24)==null,"no marker off every display");
         expect(LiveRules.MarkerAt(all,Double.NaN,0,24)==null,"no marker for a bad point");
     }

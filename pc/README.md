@@ -228,6 +228,12 @@ Try “What changed in that chart?” When the shared area changes, Jump Master 
 
 With OpenAI Realtime, choose **Let OpenAI judge when I finish speaking** in Settings, **Live voice timing** (under More settings), to use [semantic turn detection](https://developers.openai.com/api/docs/guides/realtime-vad/) with low eagerness. The provider estimates when your sentence is complete. It can still interrupt or wait too long. This optional setting replaces the fixed pause for OpenAI only. Turn it off to resume your saved pause. Audio still goes to OpenAI.
 
+To use Live by typing, choose **Start with the microphone muted** in **Settings > Live voice**. Start Live and select the keyboard on the floating bar. Enter sends the request. **Back to Live** keeps an unfinished draft. Unmute whenever you want to speak.
+
+If an established Gemini Live connection drops, the bar shows **Reconnecting** during recovery. Wait until it is ready before speaking again. A rejected resume ticket starts a fresh model conversation. Stop ends recovery.
+
+In Drive with **Whole desktop**, Live can arrange your windows: say "put this on the left half and open another tab on the right", or "open" an app that is already open to bring it forward. With several windows of one app, say "open the second Chrome window", "next Chrome window" or words from the title, "the WhatsApp window". The numbers start with the window you used last, not the order of the taskbar previews, and the list is shown when you use a number. The titles of that app's windows then go to the Live service. "Reduce the volume" changes the PC's volume, also in a full-screen video. Say "draw a tic-tac-toe board, I want to play" with Paint in front, or "play this game with me" on a tic-tac-toe page: Live reads the board and makes its own move. In Paint it draws with your mouse and makes a small canvas larger first. Draw your X by hand and lift the pen: it answers with its O about a second later. **Live closes the window or tab in front without a question.** An app with unsaved work may show its own save question. Say "don't close it" to keep it. Reopen a tab with "open the tab I just closed". Sending and deleting still ask.
+
 **Mute** closes the microphone and clears audio still waiting in the app and worker when each receives the mute command. Audio already forwarded cannot be recalled. Screen sharing and typed requests continue. Choose **Stop** to end the session.
 
 Starting **Live** uses your Live voice service even when **Local commands** is selected. It shares microphone audio and the chosen screen or app with that service, and the sharing notice names that service before the microphone starts. Local commands without Live stay offline.
@@ -255,6 +261,10 @@ Click **Pause** during Background, or click, scroll or type directly in the targ
 ## Change a running task
 
 While a task runs in Background or Dry run, type in the companion and press Enter to change the steps still to come, such as "put the legend on the right instead". In a hands-free session, say "Jump Master" and the change. Jump Master holds the next step at once, says "Changing the task", and continues from the current screen with your task and the change together. Steps that already ran stay done and are not repeated. A step that went out but was not confirmed is checked on screen, and if it would run again you review it first. Steps the old plan had not run are dropped; a late reply from the old plan is ignored. Afterwards the activity list says what was kept, checked and dropped. A change cannot pick another app or mode, share more, or approve anything: for that, stop and start a new task. Up to 5 changes per task.
+
+## Never ask me
+
+Jump Master asks before a step that sends, deletes, pays, types into a password field or closes without saving. To stop these questions, click **Never ask me again** in the question itself, or turn on **Never ask me** under Settings, More settings, **Questions before risky steps**. It is off until you turn it on, and covers Background and Drive in every app you share. Such a step then runs at once and may not be undone, also when a web page or a message misled the model into it. Dangerous shell commands are still refused, Stop and Esc twice still work, and desks and tasks from an MCP client still ask.
 
 ## Action pace
 
@@ -310,7 +320,7 @@ When you ask a task to take information from one app to another ("take the dates
 ## Limits
 
 - Background never moves your real mouse pointer; Drive does.
-- By default, Gemini Live gets the list of controls and can receive a picture if the list is empty or the app stops responding. **Follow visual changes** lets it receive pictures alongside the controls. OpenAI Realtime uses pictures.
+- By default, Gemini Live gets the list of controls and can receive a picture if the list is empty or the app stops responding. In Drive with **Whole desktop** it also gets pictures while Paint is in front, and one whenever it needs to look at something the list does not show, such as a game board, a photo or a chart. **Follow visual changes** lets it receive pictures alongside the controls. OpenAI Realtime uses pictures.
 - Live voice sends your microphone audio to the Live service while a session is on. Hands-free requests and dictation send only the text Windows or the offline model makes of your speech.
 - Hands-free requests and dictation use Windows English speech recognition.
 - With speakers, the microphone is not sent while a Live reply plays. Wear headphones and turn on **Headphones: talk over the reply** (Settings, Live voice timing) to interrupt.

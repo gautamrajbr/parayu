@@ -65,7 +65,7 @@ partial class Desktop {
     public partial class Profile {
         public int LiveProvider;              // LiveRules.Providers: 0 Gemini live
         public string LiveKey="";             // "" uses the saved Gemini or OpenAI key
-        public bool LiveSpeak=true, LiveHeadphones;
+        public bool LiveSpeak=true, LiveHeadphones, LiveStartMuted;
         public bool LiveVisualChanges;
         public int LiveSilence=1;             // LiveRules.SilenceMs: 1 Balanced (400 ms) unless chosen
         public bool LiveSemantic;
@@ -80,10 +80,11 @@ partial class Desktop {
     bool livePending;                         // from the press until the worker runs (or the start is given up)
     bool liveWorkerReady;                     // the worker takes audio (live_timing worker_ready)
     bool liveClientUp;                        // the native client connected: it watches Esc twice from now
-    bool liveConnected;
+    bool liveConnected, liveReconnecting;
     string ConnectionStep{
         get{
             if(!liveOn)return livePending?"Waiting for approval":"";
+            if(liveReconnecting)return "Wait to send a request";
             if(liveConnected || liveMuted || !String.IsNullOrWhiteSpace(liveHeard))return "";
             if(!liveWorkerReady)return "Starting Live";
             if(!liveClientUp)return "Connecting to the screen";
@@ -112,7 +113,7 @@ partial class Desktop {
 
     ComboBox liveProviderBox, liveSilenceBox;
     PasswordBox liveKeyBox;
-    CheckBox liveVisualBox, liveSpeakBox, liveHeadphonesBox, liveSemanticBox;
+    CheckBox liveVisualBox, liveSpeakBox, liveStartMutedBox, liveHeadphonesBox, liveSemanticBox;
     TextBlock liveKeyWhy;
     Button liveHome, liveBar, liveMuteBar;   // liveHome is Go, the home screen's Start Live and End
 
@@ -135,6 +136,7 @@ partial class Desktop {
             liveProviderBox=Ui.Choice("Live model service",LiveRules.ProviderNames);
             liveKeyBox=Ui.SecretField("Live key",1024);
             liveSpeakBox=Ui.Toggle("Speak replies");
+            liveStartMutedBox=Ui.Toggle("Start with the microphone muted");
             liveVisualBox=Ui.Toggle("Follow visual changes");
             var visual=Ui.Rows(liveVisualBox,Ui.Note("Gemini gets pictures of changes in the area you share, even between turns. This can cost more and slow replies."));
             liveKeyWhy=Ui.Note(LiveRules.KeyNeeded);
@@ -154,17 +156,19 @@ partial class Desktop {
             };
             var key=Ui.Field("Live key",liveKeyBox,Ui.Note("Switching between Gemini and OpenAI clears this field. Leave it empty to use the selected service’s saved key."));
             key.Children.Add(liveKeyWhy);
-            return Ui.Rows(Ui.Field("Live model service",liveProviderBox),key,liveSpeakBox,visual);
+            return Ui.Rows(Ui.Field("Live model service",liveProviderBox),key,liveStartMutedBox,liveSpeakBox,visual);
         },delegate(Profile p){
             liveProviderBox.SelectedIndex=LiveRules.ProviderIndex(p.LiveProvider);
             liveKeyBox.Password=p.LiveKey??"";
             liveSpeakBox.IsChecked=p.LiveSpeak;
+            liveStartMutedBox.IsChecked=p.LiveStartMuted;
             liveVisualBox.IsChecked=p.LiveVisualChanges;
             liveKeyWhy.Visibility=Visibility.Collapsed;
         },delegate(Profile p){
             p.LiveProvider=Math.Max(0,liveProviderBox.SelectedIndex);
             p.LiveKey=liveKeyBox.Password.Trim();
             p.LiveSpeak=liveSpeakBox.IsChecked==true;
+            p.LiveStartMuted=liveStartMutedBox.IsChecked==true;
             p.LiveVisualChanges=liveVisualBox.IsChecked==true;
         },null);
         // When a turn ends and who may talk over whom: behind More settings (SettingsMore.cs).
@@ -227,13 +231,17 @@ partial class Desktop {
         On("live_activity",e=>{if(Flag(e.Data,"interrupted") && liveVoice!=null)liveVoice.Interrupt();});
         // Why Live ended is one line from the worker at the end (`error`), not here.
         On("live_state",e=>LiveShow());
+        On("live_reconnecting",e=>{
+            if(!liveOn)return;
+            liveReconnecting=Flag(e.Data,"active");LiveShow();UpdateFloat();
+        });
         On("live_text",e=>LiveText(e.Data));
         On("live_timing",e=>LiveTiming(e.Data));
         On("live_undo",e=>LiveUndoEvent(e.Data,e.Text));
         // A step the gate, the person or the app did not let run, at the moment it happens.
         On("declined",e=>{if(e.Text.Trim()!="")Add("Not done",e.Text.Trim());});
         On("cursor",e=>{liveStepAt=DateTime.UtcNow;CursorMark(e.Data);});
-        On("step",e=>{liveStepAt=DateTime.UtcNow;CursorLabelForStep(e.Text);PillStep(e.Text);});
+        On("step",e=>{liveStepAt=DateTime.UtcNow;PillStep(e.Text);});
 
         // Start Live on the home screen is Go (App.cs ShowHome); Mute beside it during Live.
         liveHome=Go;
@@ -328,7 +336,7 @@ partial class Desktop {
     // Open the session's devices: on the press, or when the run starts. Opening twice keeps the first.
     void OpenLive(){
         if(!liveOn){
-            liveOn=true;liveMuted=false;liveSeq=0;liveUndoCount=0;liveWorkerReady=liveClientUp=liveBargeNext=false;liveEarly.Clear();liveEarlyText.Clear();
+            liveOn=true;liveMuted=cfg.LiveStartMuted;liveSeq=0;liveUndoCount=0;liveWorkerReady=liveClientUp=liveBargeNext=false;liveEarly.Clear();liveEarlyText.Clear();
             liveBarge=new BargeIn();
             ILiveSpeaker speaker;
             try{speaker=newLiveSpeaker();}
@@ -366,7 +374,7 @@ partial class Desktop {
     // When a Live session ends or its start is given up, for any reason: the
     // microphone and the speaker close and what was kept goes.
     void CloseLive(){
-        liveOn=liveMuted=liveWorkerReady=liveClientUp=liveConnected=liveShowReply=false;
+        liveOn=liveMuted=liveWorkerReady=liveClientUp=liveConnected=liveReconnecting=liveShowReply=false;
         liveUndoCount=0;
         liveSharedView="";
         liveEsc.Stop();liveMeter.Stop();livePeak=0;
@@ -515,6 +523,12 @@ partial class Desktop {
     bool LiveTyped(string text){
         text=(text??"").Trim();
         if(!liveOn || text.Length==0)return false;
+        if(liveReconnecting || (!liveWorkerReady && liveEarlyText.Count>=20)){
+            workTyping=true;
+            Add("Issue",liveReconnecting?"Live is reconnecting. Send your draft when it is ready.":
+                "Live is still starting. Send your draft when it is ready.");
+            return true;
+        }
         if(HoldPrivateReply(text))return true;
         // Never turn a qualified instruction into a shorter, different command.
         bool tooLong=LiveRequestTooLong(text);
@@ -524,7 +538,7 @@ partial class Desktop {
             return true;
         }
         if(!liveWorkerReady){
-            if(liveEarlyText.Count<20)liveEarlyText.Add(text);
+            liveEarlyText.Add(text);
         }else if(!Busy || !sendLiveText(new Dictionary<string,object>{{"text",text}})){
             workTyping=true;
             Add("Issue","Live is still starting. Send it again in a moment.");return true;
@@ -541,6 +555,7 @@ partial class Desktop {
     // ---- what the person sees
     string liveSharedView="";
     string LiveWordNow(){
+        if(liveReconnecting)return "Reconnecting";
         return LiveRules.LiveWord(liveMic!=null && liveMic.Open,liveMuted,liveVoice!=null && liveVoice.Playing,
             DateTime.UtcNow-liveStepAt<Theme.WorkingFor);
     }
@@ -597,6 +612,7 @@ partial class Desktop {
         LiveRules.Push(liveLevels,liveMuted?0:LiveRules.MeterFraction(livePeak));
         livePeak=0;
         LiveMeterDraw(LiveMeter);LiveMeterDraw(workMeter);
+        if(workFlower!=null)workFlower.Level(liveLevels[liveLevels.Length-1]);
         string word=LiveWordNow();
         if(word==liveWord)return;
         liveWord=word;
@@ -649,7 +665,7 @@ partial class Desktop {
         bool lingered=pillDone;
         pillLinger.Stop();pillDone=false;
         if(barAside==on){if(lingered)UpdateFloat();return;}
-        barAside=on;workTyping=false;pillTop=false;
+        barAside=on;workTyping=false;pillTop=true;pillStep="";
         QuietBar(on);
         UpdateFloat();   // the working bar (Companion.cs ShowWorkBar)
         if(bubble!=null && bubble.IsVisible)PositionBar();
@@ -688,55 +704,7 @@ partial class Desktop {
     // ---- Drive: the review window does not take focus from the app being driven
     bool ReviewTakesFocus{get{return mode!=3 && !liveOn;}}
 
-    // ---- Drive: where the next click goes (`cursor {x, y, state}`, physical pixels)
-    Window cursorMark;
-    void CursorMark(Dictionary<string,object> data){
-        object x,y,state;
-        if(Demo || !cfg.Marks || !data.TryGetValue("x",out x) || !data.TryGetValue("y",out y))return;
-        data.TryGetValue("state",out state);
-        double px,py;
-        try{px=Convert.ToDouble(x);py=Convert.ToDouble(y);}catch(Exception){return;}
-        if((state as string)=="done" || (state as string)=="idle"){HideCursorMark();return;}
-        var at=LiveRules.MarkerAt(MonitorsNow(),px,py,Theme.MarkRing);
-        if(at==null){HideCursorMark();return;}
-        if(cursorMark==null){
-            var ring=new Ellipse{Width=Theme.MarkRing,Height=Theme.MarkRing,StrokeThickness=Theme.MarkStroke,IsHitTestVisible=false,VerticalAlignment=VerticalAlignment.Top};
-            Ui.Paint(ring,Shape.StrokeProperty,Token.Signal);
-            // The label beside the ring: what the step does, in two or three words ("Clicking in Notepad").
-            cursorLabel=Ui.Text("",Theme.Pill,Token.Ground);cursorLabel.MaxWidth=Theme.MarkLabelMax;
-            cursorPill=new Border{Child=cursorLabel,CornerRadius=Theme.RadiusControl,Padding=Theme.PillPad,Margin=Theme.PillAt,VerticalAlignment=VerticalAlignment.Top};
-            Ui.Paint(cursorPill,Border.BackgroundProperty,Token.Ink);
-            var content=new StackPanel{Orientation=Orientation.Horizontal,IsHitTestVisible=false};
-            content.Children.Add(ring);content.Children.Add(cursorPill);
-            var w=cursorMark=new Window{WindowStyle=WindowStyle.None,AllowsTransparency=true,Background=Brushes.Transparent,
-                SizeToContent=SizeToContent.WidthAndHeight,ShowInTaskbar=false,Topmost=true,ShowActivated=false,
-                ResizeMode=ResizeMode.NoResize,Content=content,Title="Pointer"};
-            w.SetResourceReference(Window.FontFamilyProperty,"FontSans");
-            // Click-through, never activated, and left out of screen captures.
-            w.SourceInitialized+=delegate{
-                var hw=new WindowInteropHelper(w).Handle;SetWindowLong(hw,-20,GetWindowLong(hw,-20)|0x08000020);
-                SetWindowDisplayAffinity(hw,0x11);
-            };
-        }
-        cursorMark.Left=at.X;cursorMark.Top=at.Y;
-        CursorLabel(LiveRules.PointerLabel(state as string,AppAt((int)px,(int)py)));
-        if(!cursorMark.IsVisible)cursorMark.Show();
-    }
-    TextBlock cursorLabel;
-    Border cursorPill;
-    void CursorLabel(string text){
-        if(cursorMark==null)return;
-        cursorLabel.Text=text??"";
-        cursorPill.Visibility=Show(!String.IsNullOrEmpty(text));
-    }
-    // Typing and keys move no pointer: the label where it is says so, with the app in front.
-    void CursorLabelForStep(string line){
-        if(cursorMark==null || String.IsNullOrWhiteSpace(line))return;
-        string verb=line.Trim().Split(' ')[0];
-        if(verb!="type" && verb!="el_type" && verb!="press" && verb!="hold")return;
-        CursorLabel(LiveRules.PointerLabel(verb,AppName(Overlay.GetForegroundWindow())));
-    }
-    // The pill's second line in Drive: the step in plain words ("Typing"), never its coordinates
+    // The pill's state while a step runs, in plain words ("Typing"), never its coordinates
     // or what is typed. A step that is not input keeps the line as it was.
     void PillStep(string line){
         if(String.IsNullOrWhiteSpace(line))return;
@@ -745,13 +713,9 @@ partial class Desktop {
         pillStep=words;
         if(barAside)ShowWorkBar();
     }
-    // The app under a point (physical pixels), by its product name ("Notepad"), or "" for
-    // this app, the desktop or one it cannot read. Names are kept per process.
+    // A window's app by its product name ("Notepad"), or "" for this app, the desktop or
+    // one it cannot read. Names are kept per process.
     readonly Dictionary<int,string> appNames=new Dictionary<int,string>();
-    string AppAt(int x,int y){
-        if(testing)return "";
-        try{return AppName(Overlay.RootAt(x,y));}catch(Exception){return "";}
-    }
     string AppName(IntPtr window){
         if(window==IntPtr.Zero)return "";
         int pid=Overlay.ProcessOf(window);
@@ -770,10 +734,6 @@ partial class Desktop {
         if(appNames.Count>200)appNames.Clear();
         appNames[pid]=name;
         return name;
-    }
-    void HideCursorMark(){
-        var w=cursorMark;cursorMark=null;
-        if(w!=null)w.Close();
     }
 
     // ---- the stuck-key guard
@@ -928,7 +888,7 @@ partial class Desktop {
                     // A long request keeps its newest words and loses its start, inside the widest pill.
                     Dispatch(new Dictionary<string,object>{{"kind","live_text"},{"role","user"},{"text","Open the quarterly sales workbook and add a chart of the totals by region"},{"final",true}});
                     ShowWorkBar();
-                    expect(workLine.Text.StartsWith("\u201C\u2026") && workLine.Text.EndsWith("by region\u201D") && pillWidth<=Theme.PillMaxWidth,
+                    expect(workLine.Text.StartsWith("\u201C\u2026") && workLine.Text.EndsWith("by region\u201D") && pillWidth<=Theme.PillWidth,
                         "a long request shows its newest words: "+workLine.Text+" in "+pillWidth);
                     expect(workMute.Visibility==Visibility.Visible && workEnd.Visibility==Visibility.Visible && workResume.Visibility!=Visibility.Visible &&
                         !Ui.Filled(workEnd) && System.Windows.Automation.AutomationProperties.GetName(workMute)=="Mute microphone",
@@ -1071,20 +1031,20 @@ partial class Desktop {
             expect(Feed.Children.Count==FeedRows,"the activity keeps "+FeedRows+" rows: "+Feed.Children.Count);
         }finally{Feed.Children.Clear();foreach(var r in keptRows)Feed.Children.Add(r);}
 
-        // While Live or Drive acts the pill is centred at the bottom of the work area, never in
-        // the bottom-right corner where OK and Save are; at the top when a target is under it.
+        // While Live or Drive acts the pill is centred at the top of the work area; at the
+        // bottom when a target is under it.
         if(Scope.SelectedIndex<=0 && dockScreen==null){
             bool savedAside=barAside, savedTop=pillTop;
             try{
-                barAside=true;pillTop=false;
+                barAside=true;pillTop=true;
                 var area=SystemParameters.WorkArea;
                 var at=DockAt(Theme.CompanionWidth,80);
-                expect(Math.Abs(at.X+Theme.CompanionWidth/2-(area.Left+area.Width/2))<2 && Math.Abs(at.Y-(area.Bottom-80))<2,
-                    "the pill goes to the bottom centre: "+at);
-                pillTop=true;
-                at=DockAt(Theme.CompanionWidth,80);
                 expect(Math.Abs(at.X+Theme.CompanionWidth/2-(area.Left+area.Width/2))<2 && Math.Abs(at.Y-area.Top)<2,
-                    "with a target under it the pill goes to the top centre: "+at);
+                    "the pill goes to the top centre: "+at);
+                pillTop=false;
+                at=DockAt(Theme.CompanionWidth,80);
+                expect(Math.Abs(at.X+Theme.CompanionWidth/2-(area.Left+area.Width/2))<2 && Math.Abs(at.Y-(area.Bottom-80))<2,
+                    "with a target under it the pill goes to the bottom centre: "+at);
             }finally{barAside=savedAside;pillTop=savedTop;}
         }
 
@@ -1097,11 +1057,21 @@ partial class Desktop {
                 int cx=(int)primary.Physical.CenterX, cy=(int)primary.Physical.CenterY;
                 CursorMark(new Dictionary<string,object>{{"x",cx},{"y",cy},{"state","move"}});
                 await Settle();
-                var want=LiveRules.MarkerAt(MonitorsNow(),cx,cy,Theme.MarkRing);
+                var want=LiveRules.MarkerAt(MonitorsNow(),cx,cy,Theme.CursorRoom);
                 expect(cursorMark!=null && cursorMark.IsVisible && Math.Abs(cursorMark.Left-want.X)<0.5 && Math.Abs(cursorMark.Top-want.Y)<0.5,"the marker is on the point");
                 var first=cursorMark;
                 CursorMark(new Dictionary<string,object>{{"x",cx+40},{"y",cy},{"state","click"}});
                 expect(cursorMark==first,"the marker moves; it is not a new window");
+                // With time to travel it is on its way first, then on the target.
+                if(cursorMark!=null && SystemParameters.ClientAreaAnimation){
+                    double left=cursorMark.Left;
+                    CursorMark(new Dictionary<string,object>{{"x",cx+400},{"y",cy},{"state","click"},{"ms",200}});
+                    expect(Math.Abs(cursorMark.Left-left)<1,"the cursor jumped to its target");
+                    for(int i=0;i<100 && cursorMove!=null;i++)await Task.Delay(16);
+                    var end=LiveRules.MarkerAt(MonitorsNow(),cx+400,cy,Theme.CursorRoom);
+                    expect(cursorMove==null && Math.Abs(cursorMark.Left-end.X)<0.5 && Math.Abs(cursorMark.Top-end.Y)<0.5,"the cursor did not arrive");
+                    Snapshot("cursor",cursorMark);
+                }
                 if(cursorMark!=null){
                     int style=GetWindowLong(new WindowInteropHelper(cursorMark).Handle,-20);
                     expect((style&0x08000020)==0x08000020,"the marker is click-through and never activated");

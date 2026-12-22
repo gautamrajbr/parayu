@@ -49,6 +49,7 @@ Add a row when you add an op or a kind.
 | worker to UI | `paused` | | The user took over the selected app; the client ended. The UI offers Resume | pause (issue 2) |
 | worker to UI | `completed` | `text` | A step the client acknowledged; Resume passes these to the next task | pause (issue 2) |
 | worker to UI | `toolbar_check` | `id`, `points` | Physical pixels to clear before an acting batch with `avoid_toolbar` | companion |
+| worker to UI | `cursor` | `x`, `y`, `state` (the pointer verb), `ms` | Drive: the next pointer target in physical pixels and how long the app's cursor takes to reach it. With request field `cursor_glide` the step waits that long, 320 ms at most | cursor_glide |
 | UI to worker | `toolbar_ready` | `id`, `clear` | Matches one batch. After a refusal or a 1.5 s timeout the batch is still sent. | companion |
 | worker to UI | `setup_ping` | `text`, `ok` | The answer of Test model connection (request field `setup_ping`); the worker then stops before the client starts | setup_check |
 | worker to UI | `task_report` | `report`, `detailed`, `steps`, `screen_ms`, `model_ms`, `app_ms` | Once per finished or failed task, before `done`: the report text in two renderings and timing medians (null when not measured) | task_report |
@@ -73,10 +74,13 @@ Add a row when you add an op or a kind.
 | worker to UI | `routine_offer` | `text` (the task), `plan`, `steps` (readable lines), `app` | After a finished Background task in one app: steps by control role and label the UI may offer to save. Sent after `done` | routines (issue 41) |
 | worker to UI | `guide_target` | `text` (name), `role`, `automation_id`, `state` (on/off/mixed or null), `rect`, `frame`, `region` | In a Guide task in one app: the element-table entry a `point #N` came from, as data. The UI keeps the newest as the suggestion | guide_act (issue 9) |
 | worker to UI | `guide_act` | `text`, `outcome` done/already/missing/moved/unknown/unconfirmed/stopped, `verified` | The result of one step from a Guide pointer (request field `guide_act`); `verified` only when a fresh table shows the wanted state | guide_act (issue 9) |
+| worker to UI | `live_reconnecting` | `active` | The worker reports when an established Live connection is recovering and when it is ready again. | live |
 | worker to UI | `live_timing` | `stage`, `ms` (from the request); at worker_ready `startup_ms`, `warm`; at first_audio `early_ms` | How far a Live start has come: worker_ready (the worker takes `audio` from now; the app holds what it heard until this line), client_connected, first_frame, live_on, first_audio. Audio heard before the session is up is kept (the newest 15 s) and sent in order once Live is on and the first frame is there | live |
 | worker to UI | `handoff_offer` | `text` (the task), `items` (`[{label, value}]`), `hint`, `app` | After a finished task in one app: items the model proposed to carry to another app (its words, data only). Sent after `done` | handoff (issue 11) |
 
-Request fields today: `vendor model key task context instructions desktop mode app identity approved`. Features add `decider decider_key model_speed pointer_url` (decisions.py), `base_url key_for` (endpoints.py), `setup_ping`, `app_notes`, `marks`, `time_limit` (seconds: 120, 300, 600, 900 or 1800; time_limit.py), `exclude_apps` (frame_mask.py), `pace` (pace.py), `open_allowed` (review_open.py), `usage_budget` (usage.py: what is left of the usage limit, `{"requests": n|null, "seconds": s|null}`) `routine` (routines.py: `{name, plan}`), `guide_act` (guide_act.py: `{role, name, automation_id, want, state, rect, frame, region}`, Background only, task text `act_text`), `handoff` (handoff.py: `{from, items}`, the task ends with exactly `carried(from, items)`, `context` empty), `desk` (desk.py: `{"endpoint"}`, the address of a desk's browser on 127.0.0.1; Background with no app, never with Live, a display, local commands or the demo), `video_search` (video_search.py: `{"what", "from", "to"}` or `{"seek"}`, Background only) and `display` (displays.py, checked by `request.check_display`: `{"number": n, "bounds": [x, y, w, h]}`, one whole display instead of the primary screen; never with `app`). Any other field is refused unless a Python feature declares it with `hooks.request_field`.
+Live in Drive on the whole desktop also gets the brain's `window` tool (features/app_windows.py, `src/freefall/live/app_windows.py`): it lists the open apps, brings one to the front (with several windows of one app, by number, title words or `next`; the titles of that app's windows go to the model) and puts a window on half of its display. `open "App"` for an app that is already open brings its window forward instead of starting it again. The same sessions get `look` (one picture on request), `tap` (a click on a tic-tac-toe cell found in the picture by `live/board.py`, or on a described place found by the pointer model) and `paint` (`live/paint.py`: shapes as `drag` lines on Paint's canvas); their clicks and strokes go through `live_act`, so the safety gate and the executor see them like any act. While Paint is in front, pictures are sent as well as the list. The window actions are Win32 window calls made by the worker, not injected input; each result is read back, and apps in `exclude_apps` are never named or reached. A session bound to one app does not get it. In the same sessions the close keys (`ctrl+w`, `ctrl+f4`, `ctrl+shift+w`, `alt+f4`, `ctrl+q`) run without a review when an app window is in front, at most 10 for one request, unless the person said not to close (`LiveAgent.closes_unasked`), and Delete runs without one while Paint's canvas is in front (`clears_unasked`). Everywhere else they still ask. A tic-tac-toe game in Paint is kept in memory (`paint.Game`): the person's mark is a change against the picture taken after the grid was drawn, so old drawings on the canvas are never read as marks.
+
+Request fields today: `vendor model key task context instructions desktop mode app identity approved`. Features add `decider decider_key model_speed pointer_url` (decisions.py), `base_url key_for` (endpoints.py), `setup_ping`, `app_notes`, `marks`, `time_limit` (seconds: 120, 300, 600, 900 or 1800; time_limit.py), `exclude_apps` (frame_mask.py), `pace` (pace.py), `never_ask` (review.py: true or false), `open_allowed` (review_open.py), `usage_budget` (usage.py: what is left of the usage limit, `{"requests": n|null, "seconds": s|null}`) `routine` (routines.py: `{name, plan}`), `guide_act` (guide_act.py: `{role, name, automation_id, want, state, rect, frame, region}`, Background only, task text `act_text`), `handoff` (handoff.py: `{from, items}`, the task ends with exactly `carried(from, items)`, `context` empty), `desk` (desk.py: `{"endpoint"}`, the address of a desk's browser on 127.0.0.1; Background with no app, never with Live, a display, local commands or the demo), `video_search` (video_search.py: `{"what", "from", "to"}` or `{"seek"}`, Background only) and `display` (displays.py, checked by `request.check_display`: `{"number": n, "bounds": [x, y, w, h]}`, one whole display instead of the primary screen; never with `app`). Any other field is refused unless a Python feature declares it with `hooks.request_field`.
 
 ## Where the 0.4.0 features live
 
@@ -93,6 +97,7 @@ Request fields today: `vendor model key task context instructions desktop mode a
 | 23 displays: app titles, companion docking | `features/Displays.cs`, `features/DisplayLayout.cs` (pure, tested on Linux), `Companion.cs` `PositionBar` | | |
 | 23 share one display; overlays on any display | `features/DisplayShare.cs` (list entries, `ScreenAt`, `ShareWords`, `MonitorsNow`, `PointerAt`), `features/MonitorMap.cs` (pure: physical pixels to DIPs per display, tested on Linux); used by `Native.cs` `Mark`, `features/Marks.cs`, `features/Cards.cs` | `features/displays.py` (request field `display`, flags `--display`, `--display-bounds`), `request.check_display`, `activity.py` (`point` on any display) | `core/src/runner.rs` `chosen_display`; `session.rs` `display_chosen` (frames carry `region`, an unplugged display ends the run); `windows/src/win/capture.rs` pinned display ids |
 | 14 action pace | `features/ActionPace.cs` (Profile `ActionPace`) | `features/pace.py` (request field `pace`, flag `--pace-slow`) | `core/src/pace.rs`, `session.rs` `post_paced` |
+| never ask before risky steps | `features/NeverAsk.cs` (Profile `NeverAsk`, off by default; the button in the review) | `features/review.py` (request field `never_ask`, `always` in a `review` answer) | |
 | 18 open apps, folders, links | `features/OpenApproval.cs` (request field `open_allowed`) | `features/review_open.py` (flag `--open`, binds `open_approved`) | `core/src/open.rs`, `session.rs` `open`, `windows/src/open.rs`, `win/open.rs`; `protocol` `WireCommand.open_approved` |
 | 8 clarifying questions | `features/Question.cs` (hands-free answers through `HandsFree.cs` `liveAnswer`) | `features/question.py` | |
 | 28 time limit per task | `features/TimeLimit.cs` | `features/time_limit.py`; `context.py` `client_seconds`, `worker_seconds` used by `worker.py` | |
@@ -141,6 +146,7 @@ Worked example, `pc/freefall_pc/features/step_limit.py`:
 
 ```python
 """Step limit: stop a task after N planned steps, and tell the UI how many ran."""
+
 from freefall_pc import hooks
 
 
@@ -163,8 +169,8 @@ def count(ctx, event):
     s["steps"] += len(event["data"]["cmds"])
     ctx.emit("progress", f"{s['steps']} step" + ("" if s["steps"] == 1 else "s"), steps=s["steps"])
     if s["limit"] and s["steps"] > s["limit"]:
-        ctx.stop()          # graceful: the brain stops the task, the UI gets `stopped`
-        return hooks.DROP   # and this batch never reaches the client
+        ctx.stop()  # graceful: the brain stops the task, the UI gets `stopped`
+        return hooks.DROP  # and this batch never reaches the client
 
 
 @hooks.on_op("step_limit")

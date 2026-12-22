@@ -64,12 +64,12 @@ Neutrals plus one signal. Two palettes with the same token names.
 | `Ink` | `#F1F3F6` | `#121417` | Text, icons, the filled button |
 | `InkSoft` | `#9AA3B0` | `#525962` | Secondary text, labels, quiet nav |
 | `InkFaint` | `#858F9D` | `#606873` | Placeholder, disabled |
-| `Signal` | `#FF9F10` | `#C2410C` | Live: sharing or acting. Nothing else |
+| `Signal` | `#3D9BFF` | `#0B5CD6` | Live: sharing or acting. Nothing else |
 | `OnSignal` | `#0D0F12` | `#FFFFFF` | Text on a signal fill |
 
 - The filled button is `Ink` on `Ground` reversed (ink fill, ground text). It is not
   coloured. While a task is live the main window's one filled button is Stop, in `Signal`.
-  The pill has no filled button: its Stop is a quiet outlined button.
+  The pill has no filled button: its Stop is a round black icon.
 - An error is said in words on a ruled row with a plain "Problem" label. It is not red.
 - Text contrast is at least 4.5 to 1 against its background in both palettes, checked
   by a test, not by eye.
@@ -92,15 +92,15 @@ Two weights: regular and semibold. No italics, no all caps, no letter spacing tr
 
 - Spacing: 4, 8, 12, 16, 24, 32. Label to field 8. Row to row 12. Section to section 32.
 - Radius: 6 on controls, 10 on the window-level surfaces (the task field, large buttons,
-  the companion, menus). The pill is a capsule: its radius is half its height, and its
-  buttons are capsules too, concentric with it. Nothing with a radius sits inside
+  menus), 24 on the companion. The pill is a capsule: its radius is half its height, and
+  its buttons are capsules too, concentric with it. Nothing with a radius sits inside
   something with a radius.
 - Borders: 1 px `Line`; a field or menu you type in or pick from has a 1 px `Edge`. One shadow: the soft one under the companion bar (`Theme.BarShadow`).
 - Motion is allowed only for a change of state or place: at most 200 ms, eased out, no
   bounce, no overshoot, and a new change takes over from where things are. Words
   cross-fade in 120 ms (`Theme.Motion`); the pill moves and changes width in 200 ms
-  (`Theme.Slide`). Never decoration, never a loop or a pulse: the live indicator is a steady
-  dot. Windows "Animation effects" off means every change is instant.
+  (`Theme.Slide`). The flower grows with the microphone level, and the cursor travels to a
+  target in 320 ms at most. Never decoration, never a loop or a pulse. Windows "Animation effects" off means every change is instant.
 - Controls keep their size and place between screens.
 
 ### Components
@@ -188,25 +188,25 @@ These are rules, not style.
   the field shows only when the heading may have cut it. While a task runs, and after the demo,
   the task field is hidden and the activity has its room: running it shows the newest whole
   rows, finished it reads from the first whole row and scrolls.
-- **Companion.** Idle, a single 58 px line docked at the top edge: the live dot, the field,
+- **Companion.** Idle, a single 58 px line docked at the top edge: a small flower, the field,
   one voice button (Live when a Live key is saved, else the microphone for dictation), send,
   the reply chevron and close. A second line of facts shows only when it says more than
   "Ready" (a problem, a pause). No taskbar button: the tray icon is the app's place there.
-  No orb. Light or dark with the system.
-- **The pill.** While Live listens or Live or Drive works, the companion is the only surface:
-  a capsule 48 high, as wide as its words need between 240 and 420, centred at the bottom of
-  the work area of the display being worked on, its shadow room above the taskbar. It never
-  covers the bottom-right corner, where apps put OK and Save. When a planned click or typing
-  target falls under it, it slides to the top centre of the same work area, and back when
-  the bottom is clear; it never jumps. It says:
-  - Listening: the level meter, "Listening · Notepad", and the words heard so far on one
-    line (newest words kept, the start cut). Mute (an icon with a name) and Stop.
-  - Muted: "Muted · Notepad still shared". Mute and Stop.
-  - Working: the state dot, "Working · Notepad", and the step in plain words ("Typing"),
-    never coordinates. One Stop.
-  - Done: a check, "Done", and the result line for a few seconds, then the idle bar.
-  The app is named by its own name, never a process name or number. Its height never
-  changes between these states; a click on its words opens the field to type.
+  Light or dark with the system.
+- **The pill.** While Live listens or Live or Drive works, the companion is the only surface,
+  at the top centre of the work area of the display being worked on: the blue flower, and
+  under it a light capsule 32 high with one or two words and a round Stop. It is light in
+  both palettes. When a planned click or typing target falls under it, it slides to the
+  bottom centre, and back when the top is clear; it never jumps.
+  - The words: "Listening", "Muted", the step in plain words ("Clicking"), "Paused" (with
+    Resume), or a check and "Done". Never coordinates.
+  - The details, 320 wide, open under the capsule while the pointer is on the pill: the
+    shared app by its own name, the words heard, Mute, Type and Undo. They open on their own
+    for a result and for a reply that is not spoken. The capsule does not move.
+  - The flower's core takes `Signal` while live.
+- **The cursor.** In Drive, a black arrow with a white edge starts at the person's pointer and
+  travels to each target before the step runs, with a ring on a click. No label: the capsule
+  names the step.
 - **On-screen marks** (pointer, labels, boxes). The signature mark: one thin `Signal`
   ring and a small label in `Raised`. Used only for what Jump Master is pointing at.
 - **Settings.** Sections with ruled rows. Every row is a label, a control and at most
@@ -225,7 +225,7 @@ These are rules, not style.
 | No banned word, exclamation mark, em dash or title case in interface strings | `pc/tests/test_words.py` |
 | First screen word budgets | `--check` self-test, written to `check.log` |
 | One filled button in each snapshot state, none on the pill | `--check` self-test |
-| The pill's shape (48 high, 240 to 420 wide, centred), its place and its clearing move | `--check` self-test, `pc/tests/test_display_layout.py` |
+| The pill's shape (a capsule 32 high, centred), its place and its clearing move | `--check` self-test, `pc/tests/test_display_layout.py` |
 | Every screen rendered on a real Windows runner, light and dark | `windows` workflow, `shots/` in the build artifact |
 
 A passing check is not a look. Every change to a screen ends with someone opening the
@@ -252,6 +252,13 @@ image. Adjust line spacing while keeping the 12-point type size fixed.
 The first page remains visible when text spills over. Save stays disabled.
 
 Newest first. Each entry: what was recommended, what was picked, what was rejected and why.
+
+**22 December 2026. The flower and the cursor.** Asked for: the companion should look and move
+like OpenAI's Skydive, from screenshots. Picked: a flower drawn here over a small light capsule
+at the top centre, an arrow that travels to its target before the click, and blue in place of
+amber as the signal. This replaces the pill of 19 December below, and its rejection of an orb.
+Cost: the shared app's name shows on hover, no longer all the time, and a pointer step starts
+up to 320 ms later.
 
 **19 December 2026. Fields get an edge.** Fields and menus were drawn with `Line`, the rule
 colour: in dark look B the paste box was `#221E18` on `#1A1712` with a 1.45 to 1 border, a hole

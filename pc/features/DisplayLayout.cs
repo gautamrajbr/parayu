@@ -82,9 +82,9 @@ static class DisplayLayout {
         return new ScreenArea(x,work.Y+DockGap,w,height);
     }
 
-    // While Live or Drive acts, the companion is the pill: centred at the bottom
-    // of the work area (above the taskbar), or at the top when a planned click or
-    // typing target is under its bottom place. Width and height are its window's;
+    // While Live or Drive acts, the companion is the pill: centred at the top
+    // of the work area, or at the bottom (above the taskbar) when a planned click or
+    // typing target is under its top place. Width and height are its window's;
     // the visible gap to the edge is the window's own transparent shadow room.
     public static ScreenArea Pill(ScreenArea work,double width,double height,bool top){
         if(work==null || !work.Valid || !(width>0) || !(height>0))return null;

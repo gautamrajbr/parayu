@@ -202,6 +202,13 @@ static class LiveRules {
         double cx=MonitorMap.DipX(on,x), cy=MonitorMap.DipY(on,y);
         return new Box(cx-size/2,cy-size/2,size,size);
     }
+    // Where the cursor is at `t` (0 to 1) of its way: eased at both ends, on a path that
+    // bows to one side by `bow` of the distance, and exactly on both end points.
+    public static Box GlideAt(double x0,double y0,double x1,double y1,double t,double bow){
+        t=t>0?Math.Min(1,t):0;
+        double k=t*t*(3-2*t), side=Math.Sin(Math.PI*k)*bow, dx=x1-x0, dy=y1-y0;
+        return new Box(x0+dx*k+dy*side,y0+dy*k-dx*side,0,0);
+    }
 }
 
 // The stuck-key guard: what to release when a Drive or Live worker ends. The

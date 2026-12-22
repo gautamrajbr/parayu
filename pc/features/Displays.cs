@@ -17,9 +17,9 @@ using Forms = System.Windows.Forms;
 // display: drag it there. Until it is dragged, it docks on the display of
 // the shared app. It moves to the primary display when its display is
 // unplugged, and docks again when the layout or scaling changes. During
-// Live and Drive it is the pill, centred at the bottom of that display's work
-// area above the taskbar, or at the top while a planned click or typing target
-// is under its bottom place (DisplayLayout.Pill, Companion.cs MoveBarClear).
+// Live and Drive it is the pill, centred at the top of that display's work
+// area, or at the bottom while a planned click or typing target
+// is under its top place (DisplayLayout.Pill, Companion.cs MoveBarClear).
 partial class Desktop {
     string dockScreen;   // the display the companion was dragged to, by device name; null: follow the app
 

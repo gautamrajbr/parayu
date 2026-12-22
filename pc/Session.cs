@@ -81,12 +81,15 @@ partial class Desktop {
         actionReview=null;challenge=null;reviewing=false;
         if(w!=null)w.Close();
     }
-    void Decide(bool allow){
+    void Decide(bool allow,bool always=false){
         string id=challenge;
         DismissReview();
         if(id==null || !Busy || cancelled)return;
-        // One control line on the worker's own stdin pipe: {"op":"review","id":...,"approve":...}.
-        if(!Send("review",new Dictionary<string,object>{{"id",id},{"approve",allow}}))Stop();
+        // One control line on the worker's own stdin pipe: {"op":"review","id":...,"approve":...}, with
+        // "always":true from Never ask me again (features/NeverAsk.cs).
+        var answer=new Dictionary<string,object>{{"id",id},{"approve",allow}};
+        if(always)answer["always"]=true;
+        if(!Send("review",answer))Stop();
     }
     void ReviewAction(string scope,string description,string id,System.Collections.IList region,string destination=null){
         if(actionReview!=null){Stop();return;}
@@ -132,7 +135,14 @@ partial class Desktop {
         var no=Ui.Secondary("Decline","Decline",delegate{Decide(false);});no.Margin=Theme.After;
         var yes=Ui.Primary("Allow once","Allow once",delegate{Decide(true);});
         buttons.Children.Add(stop);buttons.Children.Add(no);buttons.Children.Add(yes);
-        stack.Children.Add(buttons);w.Content=stack;
+        stack.Children.Add(buttons);
+        if(mcpTaskId==0){
+            var never=Ui.Secondary("Never ask me again","Allow this step and never ask me again",NeverAskAgain);
+            never.HorizontalAlignment=HorizontalAlignment.Right;never.Margin=Theme.NoteGap;
+            never.ToolTip="Sends, deletes, payments and passwords then run without a question. Settings, Never ask me, turns it off.";
+            stack.Children.Add(never);
+        }
+        w.Content=stack;
         w.Loaded+=delegate{
             if(takesFocus)no.Focus();
             // Beside the app, or beside Jump Master's own window when it cannot be (pc/features/ReviewFallback.cs).
