@@ -21,8 +21,8 @@ from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 import certifi
-from websockets.asyncio.client import connect
-from websockets.exceptions import ConnectionClosed
+from websockets.asyncio.client import connect, process_exception
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from ..config import ws_proxy
 from ..redact import redact
@@ -36,6 +36,16 @@ DEFAULT_AUDIO_SAMPLE_RATE = 16_000
 MAX_VIDEO_FPS = 1.0
 RESUMPTION_HANDLE_TTL_S = 2 * 60 * 60  # 2 hours per Gemini Live API docs
 DEFAULT_RECV_TIMEOUT_S = 60.0
+# Waits between tries to open a dropped socket again; the last one repeats
+# until a try works or the person stops the session.
+RECONNECT_WAITS_S = (0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0)
+
+
+class _LiveConnectionError(ProviderError):
+    def __init__(self, message: str, *, temporary: bool = False, rejected_handle: bool = False):
+        super().__init__(message)
+        self.temporary = temporary
+        self.rejected_handle = rejected_handle
 
 
 def build_ws_url(base_url: str = DEFAULT_BASE_URL) -> str:
@@ -241,6 +251,11 @@ class GeminiLiveSession:
         self._cancel_event = asyncio.Event()
         self._closed = False
         self.last_send_at: float | None = None
+        self._recovery: asyncio.Task | None = None
+
+    @property
+    def reconnecting(self) -> bool:
+        return self._recovery is not None
 
     async def __aenter__(self) -> GeminiLiveSession:
         await self.connect()
@@ -254,13 +269,20 @@ class GeminiLiveSession:
         self._closed = False
         url = build_ws_url(self.base_url)
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
-        self._ws_cm = connect(
+        cm = connect(
             url,
             ssl=ssl_ctx,
             additional_headers={"x-goog-api-key": self._key},
             proxy=ws_proxy(url),
         )
-        self._ws = await self._ws_cm.__aenter__()
+        try:
+            self._ws = await cm.__aenter__()
+        except InvalidStatus as exc:
+            status = exc.response.status_code
+            raise _LiveConnectionError(
+                f"Gemini Live handshake failed (HTTP {status})", temporary=status in (408, 429) or status >= 500
+            ) from exc
+        self._ws_cm = cm
         try:
             if timing is not None:
                 timing.mark_headers()
@@ -273,45 +295,67 @@ class GeminiLiveSession:
                 max_tokens=self.max_tokens,
                 resumption_handle=self.state.valid_handle(self._clock()),
             )
-            await self._send_json(setup_msg)
+            try:
+                await self._ws.send(json.dumps(setup_msg))
+            except ConnectionClosed as exc:
+                raise self._ws_closed_error(exc) from exc
+            self.last_send_at = self._clock()
             await self._await_setup_complete()
         except BaseException:
             # A socket that never finished setup is closed, not left in self._ws.
-            await self.close()
+            await self._close_socket()
             raise
 
-    def _ws_closed_error(self, exc: ConnectionClosed) -> ProviderError:
+    def _ws_closed_error(self, exc: ConnectionClosed) -> _LiveConnectionError:
         close = exc.rcvd or exc.sent
         code = close.code if close is not None else 1006
         reason = redact((close.reason or "").strip(), (self._key,)) if close is not None else ""
         detail = f"code={code}, reason={reason}" if reason else f"code={code}"
-        return ProviderError(f"Gemini Live WebSocket closed ({detail})")
+        return _LiveConnectionError(
+            f"Gemini Live WebSocket closed ({detail})",
+            temporary=code in (1000, 1001, 1005, 1006, 1011, 1012, 1013, 1014)
+            or any(word in reason.lower() for word in ("quota", "rate limit", "resource_exhausted")),
+            rejected_handle="resumption" in reason.lower() or "resume handle" in reason.lower(),
+        )
 
     async def _await_setup_complete(self) -> None:
         deadline = self._clock() + self.config.recv_timeout_s
         while True:
             remaining = deadline - self._clock()
             if remaining <= 0:
-                raise ProviderError("Gemini Live setup timed out")
+                raise _LiveConnectionError("Gemini Live setup timed out", temporary=True)
             try:
                 # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops
                 # a cancel that lands as a message arrives.
                 async with asyncio.timeout(remaining):
                     raw = await self._ws.recv()
             except TimeoutError as exc:
-                raise ProviderError("Gemini Live setup timed out") from exc
+                raise _LiveConnectionError("Gemini Live setup timed out", temporary=True) from exc
             except ConnectionClosed as exc:
                 raise self._ws_closed_error(exc) from exc
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
-                raise ProviderError(f"Gemini Live setup error: {redact(str(status), (self._key,))}")
+                status = str(status)
+                raise _LiveConnectionError(
+                    f"Gemini Live setup error: {redact(status, (self._key,))}",
+                    temporary=status in {"408", "429", "500", "502", "503", "504", "RESOURCE_EXHAUSTED",
+                                         "INTERNAL", "UNAVAILABLE", "DEADLINE_EXCEEDED"},
+                    rejected_handle=status in {"400", "INVALID_ARGUMENT", "FAILED_PRECONDITION", "NOT_FOUND", "404"},
+                )
             if "setupComplete" in msg or "setup_complete" in msg:
                 return
 
     async def close(self) -> None:
         self._closed = True
+        task = self._recovery
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await self._close_socket()
+
+    async def _close_socket(self) -> None:
         cm = self._ws_cm
         self._ws_cm = None
         self._ws = None
@@ -336,15 +380,9 @@ class GeminiLiveSession:
         return True
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
-        if self._ws is None and not self._closed:
-            # A socket rotation (goAway or drop) is in progress: wait for it.
-            for _ in range(50):
-                await asyncio.sleep(0.1)
-                if self._ws is not None or self._closed:
-                    break
-        if self._ws is None:
-            raise ProviderError("Gemini Live WebSocket is not connected")
         async with self._send_lock:
+            if self.reconnecting or self._ws is None:
+                raise ProviderError("Gemini Live WebSocket is not connected")
             await self._ws.send(json.dumps(payload))
         self.last_send_at = self._clock()
 
@@ -361,38 +399,56 @@ class GeminiLiveSession:
         """
         while True:
             if self.state.go_away_received and self.state.valid_handle(self._clock()):
-                if not await self._rotate():
-                    raise ProviderError("Gemini Live WebSocket rotation failed")
+                await self._reopen()
             ws = self._ws
             if ws is None:
                 raise ProviderError("Gemini Live WebSocket is not connected")
             try:
                 raw = await ws.recv()
             except ConnectionClosed as exc:
-                if not self._closed and self.state.valid_handle(self._clock()) and await self._rotate():
-                    continue
-                raise self._ws_closed_error(exc) from exc
+                closed = self._ws_closed_error(exc)
+                if self._closed:
+                    raise closed from exc
+                if closed.rejected_handle and self.state.resumption_handle:
+                    self.state.resumption_handle = self.state.resumption_handle_at = None
+                    self.state.resumable = False
+                elif not closed.temporary:
+                    raise closed from exc
+                await self._reopen()
+                continue
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             return msg
 
-    async def _rotate(self) -> bool:
-        """Open a new socket with the resumption handle (no reconnect budget)."""
-        cm = self._ws_cm
-        self._ws_cm = None
-        self._ws = None
-        if cm is not None:
-            try:
-                await cm.__aexit__(None, None, None)
-            except Exception:
-                pass
-        self.state.reconnect_count += 1
-        self.state.go_away_received = False
+    async def _reopen(self) -> None:
+        """Resume an established Live session. Stop cancels setup or backoff."""
+        self._recovery = asyncio.current_task()
         try:
-            await self.connect()
-        except Exception:
-            return False
-        return True
+            await self._close_socket()
+            self.state.go_away_received = False
+            attempt = 0
+            while True:
+                handle = self.state.valid_handle(self._clock())
+                self.state.reconnect_count += 1
+                try:
+                    await self.connect()
+                    return
+                except _LiveConnectionError as exc:
+                    if handle and exc.rejected_handle:
+                        self.state.resumption_handle = self.state.resumption_handle_at = None
+                        self.state.resumable = False
+                        continue
+                    if not exc.temporary:
+                        raise ProviderError(f"Gemini Live WebSocket rotation failed: {exc}") from exc
+                except ssl.SSLError as exc:
+                    raise ProviderError("Gemini Live secure connection failed") from exc
+                except Exception as exc:
+                    if process_exception(exc) is not None:
+                        raise ProviderError(f"Gemini Live WebSocket rotation failed ({type(exc).__name__})") from exc
+                await asyncio.sleep(RECONNECT_WAITS_S[min(attempt, len(RECONNECT_WAITS_S) - 1)])
+                attempt += 1
+        finally:
+            self._recovery = None
 
     async def send_audio(self, pcm_chunk: bytes, *, sample_rate: int | None = None) -> None:
         """Send one raw 16-bit little-endian mono PCM audio chunk."""

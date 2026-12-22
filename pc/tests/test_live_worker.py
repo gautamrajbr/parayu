@@ -7,11 +7,13 @@ End to end through bridge.py with the brain's scripted Live backend
 (live_client.py), because the Rust client gets `--live` in another branch.
 The microphone is a recorded request (tests/fixtures/voice/en_open_type.wav,
 16 kHz, resampled to 24 kHz) sent as `audio` lines, as the app sends it."""
+import asyncio
 import base64
 import json
 from pathlib import Path
 import sys
 import time
+from types import SimpleNamespace
 import wave
 
 import pytest
@@ -33,6 +35,26 @@ def live_request(**fields):
                live={"provider": "fake", "model": "worker", "speak": True})
     req.update(fields)
     return req
+
+
+def test_reconnect_status_is_reported_once_per_transition_even_while_muted(monkeypatch):
+    from freefall_pc.features import live
+
+    events = []
+    ctx = SimpleNamespace(state={}, emit=lambda kind, **data: events.append((kind, data)))
+    backend = SimpleNamespace(reconnecting=False)
+    state = live._state(ctx)
+    state.update(on=True, muted=True, agent=SimpleNamespace(backend=backend))
+    transitions = iter((False, True, True, False, None))
+
+    async def tick(seconds):
+        active = next(transitions)
+        state["on"] = active is not None
+        backend.reconnecting = active
+
+    monkeypatch.setattr(live.asyncio, "sleep", tick)
+    asyncio.run(live._report_usage(ctx))
+    assert events == [("live_reconnecting", {"active": True}), ("live_reconnecting", {"active": False})]
 
 
 def standin(tmp_path):

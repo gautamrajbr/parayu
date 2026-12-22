@@ -403,6 +403,8 @@ async def _type(ctx, agent, text):
         await agent.request_text(text)
     except Exception as exc:  # noqa: BLE001 - the session goes on; the person can say it
         events.log("live: a typed request failed: " + type(exc).__name__)
+        if s["on"] and not s["input_closed"]:
+            ctx.emit("declined", "Live could not confirm delivery of your typed request.")
 
 
 @hooks.on_op("live_undo")
@@ -594,10 +596,22 @@ def _usage(ctx):
 
 
 async def _report_usage(ctx):
+    # The state word follows a dropped connection even when the mic is muted.
+    reconnecting = False
+    next_usage = time.monotonic() + USAGE_EVERY_S
     while True:
-        await asyncio.sleep(USAGE_EVERY_S)
-        if _state(ctx)["on"]:
+        await asyncio.sleep(min(1.0, USAGE_EVERY_S))
+        s = _state(ctx)
+        if not s["on"]:
+            return
+        backend = getattr(s["agent"], "backend", None)
+        recovering = getattr(backend, "reconnecting", False) is True
+        if reconnecting != recovering:
+            reconnecting = recovering
+            ctx.emit("live_reconnecting", active=reconnecting)
+        if time.monotonic() >= next_usage:
             _usage(ctx)
+            next_usage = time.monotonic() + USAGE_EVERY_S
 
 
 @hooks.on_end

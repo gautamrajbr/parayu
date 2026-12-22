@@ -102,6 +102,11 @@ class GeminiLiveBackend:
         await self.session.connect()
 
     @property
+    def reconnecting(self) -> bool:
+        """The session is opening a new socket: sends fail until it is up."""
+        return self.session is not None and self.session.reconnecting is True
+
+    @property
     def reconnects(self) -> int:
         return self.session.state.reconnect_count if self.session else 0
 

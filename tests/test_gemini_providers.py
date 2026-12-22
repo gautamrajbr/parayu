@@ -875,16 +875,19 @@ def test_live_failed_goaway_rotation_closes_socket_and_raises():
         await asyncio.Future()
 
     second.__aenter__.return_value.recv.side_effect = second_recv
+    fresh = AsyncMock()
+    fresh.__aenter__.return_value.recv.return_value = json.dumps({"error": {"status": "INVALID_ARGUMENT"}})
 
     async def _run():
         provider = GeminiLiveProvider(api_key="k")
-        with patch("freefall.providers.gemini_live.connect", side_effect=[first, second]):
+        with patch("freefall.providers.gemini_live.connect", side_effect=[first, second, fresh]):
             async with provider.open_session() as session:
                 await session.recv_message()  # sessionResumptionUpdate
                 await session.recv_message()  # goAway
-                with pytest.raises(ProviderError, match="rotation failed"):
+                with pytest.raises(ProviderError, match="rotation failed: .*INVALID_ARGUMENT"):
                     await asyncio.wait_for(session.recv_message(), timeout=0.5)
                 assert second.__aexit__.await_count == 1
+                fresh.__aexit__.assert_awaited_once()
                 assert session._ws is None
 
     asyncio.run(_run())
