@@ -17,6 +17,7 @@ from PIL import Image
 from freefall.live import agent as agent_mod
 from freefall.live import resolve
 from freefall.live.agent import SIGHT_LIST, SIGHT_VIDEO, live_prompt
+from freefall.live.base import LiveEvent
 from freefall.types import Frame
 
 from test_live import local_session
@@ -48,14 +49,27 @@ async def frames_sent_after(s, colors=("red", "blue")):
 
 def test_a_changed_frame_stays_with_the_client_while_the_list_shows_the_screen(monkeypatch):
     monkeypatch.setattr(resolve, "LIVE_FRAMES_WITH_LIST", False)
+    monkeypatch.setattr(agent_mod, "LOOK_SETTLE_S", 0)
 
     async def run():
         s, seen = local_session()
+        s.target_app, s.capture_mode = "FixtureApp", "app"
         try:
             agent, sent = await frames_sent_after(s)
             assert sent == [], "no frame goes to the model while the list stands in"
             assert agent.metrics.frames_withheld >= 1
             assert agent.metrics.lists_sent >= 1 and seen, "the list went out instead"
+            assert "look" in agent.backend.tools
+            assert not {"window", "paint", "tap"}.intersection(agent.backend.tools)
+            assert "look()" in agent.backend.system
+
+            await agent._tool(LiveEvent("tool_call", name="look", call_id="look"))
+            assert agent.backend.results[-1][1]["ok"] and sent == [3]
+
+            s.note_frames_held("screen locked")
+            assert not (await agent.tool_look())["ok"]
+            s.note_frames_held(None)
+            assert not (await agent.tool_look())["ok"] and sent == [3]
         finally:
             await s.live_stop()
 

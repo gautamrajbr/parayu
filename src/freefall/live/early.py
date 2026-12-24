@@ -83,7 +83,9 @@ _FRONT = {
 }
 # Where the first command ends and the rest of the request begins.
 _NEXT = re.compile(r"\s*,\s|,?\s+(?:and|then)\b", re.I)
-_OPEN = re.compile(r"^(?:open|launch|start)(?:\s+up)?\s+(?:the\s+|my\s+)?(.+?)(?:\s+(?:app|browser|website|folder))?$", re.I)
+_OPEN = re.compile(
+    r"^(?:open|launch|start)(?:\s+up)?\s+(?:the\s+|my\s+)?(.+?)(?:\s+(?:app|browser|website|folder))?$", re.I
+)
 _GO_TO = re.compile(r"^go\s+to\s+(.+?)(?:\s+website)?$", re.I)
 _NEW_TAB = re.compile(r"^(?:open\s+)?(?:up\s+)?(?:a\s+)?new\s+tab(?:\s+(?:in|on)\s+(.+?)(?:\s+browser)?)?$", re.I)
 _SCROLL = re.compile(
@@ -108,9 +110,7 @@ _VOLUME = re.compile(
 _LOUDER = frozenset({"up", "increase", "raise", "louder"})
 _CLOSE_TAB = re.compile(r"^close\s+(?:(?:this|the|that|current|the\s+current)\s+)?(?:browser\s+)?tab$", re.I)
 _KEEP_OPEN = re.compile(r"\b(?:don['\u2019]?t|do\s+not|never)\s+(?:\w+\s+)?(?:close|quit|exit)\b", re.I)
-_TAB_OR_ZOOM = frozenset(
-    {("control", "tab"), ("control", "shift", "tab"), ("control", "="), ("control", "-")}
-)
+_TAB_OR_ZOOM = frozenset({("control", "tab"), ("control", "shift", "tab"), ("control", "="), ("control", "-")})
 
 
 def _app(front: str | None) -> str:

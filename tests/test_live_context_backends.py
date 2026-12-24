@@ -10,12 +10,14 @@ from unittest.mock import AsyncMock
 import pytest
 
 from freefall.config import Config
+from freefall.live.base import LiveEvent
 from freefall.live.gemini import GeminiLiveBackend
 from freefall.live.interactions import GeminiInteractionsBackend
 from freefall.live.openai import OpenAIRealtimeBackend
 from freefall.live.qwen import QwenOmniBackend
 from freefall.providers.gemini_live import GeminiLiveSession
 from freefall.server.dispatch import RECOVERY_HINTS
+from tests.test_live_early import agent, ran
 
 
 def test_gemini_sends_context_as_a_user_turn_that_is_not_complete():
@@ -31,6 +33,33 @@ def test_gemini_sends_context_as_a_user_turn_that_is_not_complete():
         }
     }
 
+
+def test_live_reconnect_context_has_recent_turns_and_acknowledged_actions():
+    a, act = agent()
+    snapshots = []
+    a.backend.set_reconnect_context = snapshots.append
+
+    async def run():
+        await a.start()
+        try:
+            await a.request_text("The project is Falcon.")
+            await a._on_event(LiveEvent("transcript_in", text="Open Notepad.", final=True))
+            await a._tool(LiveEvent("tool_call", call_id="open", name="act", args={"lines": ['open "Notepad"']}))
+            await a._on_event(LiveEvent("transcript_out", text="Notepad is open."))
+            await a._on_event(LiveEvent("turn_complete"))
+            await a._on_event(LiveEvent("transcript_out", text="Unfinished response."))
+            recap = snapshots[0]()
+            assert "User: The project is Falcon." in recap
+            assert "User: Open Notepad." in recap
+            assert 'Completed action: open "Notepad" (ok)' in recap
+            assert "Assistant: Notepad is open." in recap
+            assert "Unfinished response." not in recap
+            assert ran(act) == ['open "Notepad"']
+        finally:
+            await a.close()
+        assert snapshots[0]() == ""
+
+    asyncio.run(run())
 
 def test_openai_sends_context_as_an_item_without_a_response_and_keeps_the_newest_two():
     b = OpenAIRealtimeBackend("m", api_key="k")

@@ -13,6 +13,7 @@ import httpx
 from ..config import _is_loopback
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming
+from .gemini_keys import GEMINI_HOST, GeminiKeyRejected, rejected_key_body
 
 DEFAULT_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
 # A model server on this computer (Ollama, LM Studio) can take minutes before
@@ -278,7 +279,10 @@ async def _sse_once(
             timing.mark_headers()
         if resp.status_code >= 400:
             body = await resp.aread()
-            error = ProviderError(f"HTTP {resp.status_code} from {httpx.URL(url).host}: {_safe_error_text(body)}")
+            host = httpx.URL(url).host
+            if host == GEMINI_HOST and resp.status_code in (400, 401, 403) and rejected_key_body(body):
+                raise GeminiKeyRejected("Google rejected the Gemini API key")
+            error = ProviderError(f"HTTP {resp.status_code} from {host}: {_safe_error_text(body)}")
             if resp.status_code in RETRY_STATUSES:
                 raise _Retry(error, retry_after_s(resp.headers.get("retry-after")))
             raise error

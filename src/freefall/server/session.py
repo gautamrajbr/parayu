@@ -1472,6 +1472,7 @@ class Session:
 
     async def live_start(self, provider=None, speak=False):
         from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+        from ..providers.gemini_keys import GeminiKeyRejected
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1550,7 +1551,7 @@ class Session:
                 if backend is not None:
                     with suppress(Exception):  # keep the original startup error
                         await backend.close()
-                if n + 1 < len(candidates):
+                if n + 1 < len(candidates) and not isinstance(exc, GeminiKeyRejected):
                     continue
                 await self.emit("live.state", on=False, provider=redact(spec), error=first_reason)
                 raise LiveStartError(first_reason) from None

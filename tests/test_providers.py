@@ -8,6 +8,7 @@ from freefall.config import Config, load_config, split_spec
 from freefall.decide import get_decider
 from freefall.providers import _http, get_provider
 from freefall.providers.base import Message, ProviderError
+from freefall.providers.gemini_keys import KEY_FILE_ENV
 from freefall.types import Frame
 
 FRAME = Frame(b"jpg", 4, 2, 0.0)
@@ -420,6 +421,30 @@ def gemini_provider(request, monkeypatch):
 
 def gemini_reply(*chunks):
     return sse([{"candidates": [{"content": {"parts": [{"text": text} for text in chunks]}}]}])
+
+
+@pytest.mark.parametrize("expiry_status", [400, 429, 200])
+def test_gemini_key_switch_requires_rejection_before_any_output(mock, monkeypatch, tmp_path, expiry_status):
+    keys = tmp_path / ".env"
+    keys.write_text("GEMINI_API_KEY_1=test-first\nGEMINI_API_KEY_2=test-backup\n", encoding="utf-8")
+    cfg = cfg_with(monkeypatch, **{KEY_FILE_ENV: str(keys)})
+    monkeypatch.setattr(_http, "RETRY_DELAYS_S", ())
+    expired = {"error": {"code": expiry_status, "details": [{"reason": "API_KEY_EXPIRED"}]}}
+    refusal = httpx.Response(expiry_status, json=expired)
+    if expiry_status == 200:
+        refusal = sse([{"candidates": [{"content": {"parts": [{"text": "already emitted"}]}}]}, expired])
+    replies = iter((refusal, gemini_reply("ready"), gemini_reply("ready again")))
+    seen = mock(lambda request: next(replies))
+    provider = get_provider("gemini:gemini-4-neon", cfg)
+
+    if expiry_status == 400:
+        assert collect(provider) == ["ready"]
+        assert collect(provider) == ["ready again"]
+        assert [r.headers["x-goog-api-key"] for r in seen] == ["test-first", "test-backup", "test-backup"]
+    else:
+        with pytest.raises(ProviderError):
+            collect(provider)
+        assert [r.headers["x-goog-api-key"] for r in seen] == ["test-first"]
 
 
 @pytest.mark.parametrize("status", [200, 429, 502])

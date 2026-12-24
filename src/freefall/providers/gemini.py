@@ -9,6 +9,7 @@ from ..redact import redact_provider_text
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 from .cutoff import ReplyCutOff
+from .gemini_keys import GeminiKeyRejected, GeminiKeys, rejected_key
 
 
 def default_thinking(model: str) -> dict | None:
@@ -95,7 +96,7 @@ class GeminiProvider:
     def __init__(self, model: str, api_key: str | None, base_url: str, thinking: dict | None | str = "auto"):
         self.model = model.removeprefix("models/")
         self.name = f"gemini:{self.model}"
-        self._key = api_key
+        self._keys = GeminiKeys(api_key, base_url)
         self.base_url = base_url
         # Flash models think by default; for a control loop latency matters more.
         self.thinking = default_thinking(self.model) if thinking == "auto" else thinking
@@ -109,22 +110,26 @@ class GeminiProvider:
         tools: Sequence[ToolSpec] = (),
         max_tokens: int = 800,
     ) -> AsyncIterator[str]:
-        if not self._key:
+        if not self._keys.current:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
         url = f"{self.base_url}/models/{self.model}:streamGenerateContent?alt=sse"
-        headers = {"x-goog-api-key": self._key, "content-type": "application/json"}
         self.timing = StreamTiming()
         payload = build_payload(messages, images, max_tokens, self.thinking)
         retried = False
         while True:
+            key = self._keys.current
+            assert key is not None
+            headers = {"x-goog-api-key": key, "content-type": "application/json"}
             yielded = False
-            cut_off = wrote = finished = False
+            cut_off = wrote = finished = emitted = False
             try:
                 async for ev in sse_json(
                     url, headers=headers, payload=payload, timing=self.timing, base_url=self.base_url
                 ):
                     if "error" in ev:
                         err = ev["error"] if isinstance(ev["error"], dict) else {}
+                        if rejected_key(err):
+                            raise GeminiKeyRejected("Google rejected the Gemini API key")
                         status = err.get("status", "unknown")
                         detail = redact_provider_text(str(err.get("message") or ""))[:200]
                         raise ProviderError(f"Gemini error: {status}" + (f": {detail}" if detail else ""))
@@ -145,6 +150,7 @@ class GeminiProvider:
                             text = part.get("text")
                             if text and not part.get("thought"):
                                 self.timing.mark_token()
+                                emitted = True
                                 # Any output rules out retrying the first request.
                                 # Only a nonblank reply confirms the fallback.
                                 if not yielded:
@@ -156,6 +162,9 @@ class GeminiProvider:
                         self.timing.input_tokens = usage.get("promptTokenCount")
                         self.timing.output_tokens = usage.get("candidatesTokenCount")
             except ProviderError as exc:
+                if isinstance(exc, GeminiKeyRejected) and not emitted and self._keys.advance(key):
+                    self.timing = StreamTiming()
+                    continue
                 if not yielded and _drop_thinking_for_retry(payload, exc):
                     retried = True
                     self.timing = StreamTiming()

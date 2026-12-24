@@ -13,6 +13,7 @@ from freefall.live.agent import LiveAgent
 from freefall.live.fake import FakeLiveBackend
 from freefall.providers import gemini_live
 from freefall.providers.base import ProviderError
+from freefall.providers.gemini_keys import KEY_FILE_ENV
 from freefall.providers.gemini_live import GeminiLiveSession
 
 
@@ -28,11 +29,11 @@ def socket(*incoming):
     return cm
 
 
-def session(monkeypatch, *sockets):
-    # No network or TLS setup is needed for these mocked connections.
+def session(monkeypatch, *sockets, base_url="http://localhost", reconnect_context=None):
+    # No network calls are needed for these mocked connections.
     monkeypatch.setattr(gemini_live, "connect", Mock(side_effect=sockets))
     monkeypatch.setattr(gemini_live, "RECONNECT_WAITS_S", (0,))
-    return GeminiLiveSession(model="test", api_key="test", base_url="http://localhost")
+    return GeminiLiveSession(model="test", api_key="test", base_url=base_url, reconnect_context=reconnect_context)
 
 
 def setup(cm):
@@ -42,6 +43,40 @@ def setup(cm):
 READY = {"setupComplete": {}}
 TURN = {"serverContent": {"turnComplete": True}}
 TICKET = {"sessionResumptionUpdate": {"resumable": True, "newHandle": "ticket"}}
+
+
+def test_expired_keys_advance_in_slot_order_and_drop_the_old_session_ticket(monkeypatch, tmp_path):
+    keys = tmp_path / ".env"
+    keys.write_text("".join(f"GEMINI_API_KEY_{n}=test-{n}\n" for n in range(1, 5)), encoding="utf-8")
+    monkeypatch.setenv(KEY_FILE_ENV, str(keys))
+    expired = socket({"error": {"code": "API_KEY_INVALID"}})
+    opened = socket(READY, TICKET, dropped(1008, "API key expired"))
+    quota = {"error": {"status": "RESOURCE_EXHAUSTED", "code": 429}}
+    recovered = socket(READY, quota, TURN)
+    history = Mock(return_value="Recent conversation: the user's project is Falcon.")
+    s = session(monkeypatch, expired, opened, recovered, base_url=gemini_live.DEFAULT_BASE_URL, reconnect_context=history)
+
+    async def run():
+        async with s:
+            assert await s.recv_message() == TICKET
+            assert await s.recv_message() == {"serverContent": {"interrupted": True}}
+            assert await s.recv_message() == quota
+            assert await s.recv_message() == TURN
+        used = [c.kwargs["additional_headers"]["x-goog-api-key"] for c in gemini_live.connect.call_args_list]
+        assert used == ["test-1", "test-2", "test-3"]
+        assert setup(expired)["model"] == setup(recovered)["model"]
+        assert "handle" not in setup(recovered)["sessionResumption"]
+        assert expired.__aenter__.return_value.send.await_count == opened.__aenter__.return_value.send.await_count == 1
+        recovery_context = json.loads(recovered.__aenter__.return_value.send.await_args_list[1].args[0])
+        assert recovery_context == {
+            "clientContent": {
+                "turns": [{"role": "user", "parts": [{"text": history.return_value}]}],
+                "turnComplete": False,
+            }
+        }
+        history.assert_called_once()
+
+    asyncio.run(run())
 
 
 def test_resume_after_transient_failures_keeps_the_ticket(monkeypatch):

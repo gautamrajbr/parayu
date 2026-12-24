@@ -27,6 +27,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from ..config import ws_proxy
 from ..redact import redact
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
+from .gemini_keys import GeminiKeyRejected, GeminiKeys, rejected_key, rejected_key_body, rejected_key_reason
 
 DEFAULT_MODEL = "gemini-4-live"
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -229,11 +230,12 @@ class GeminiLiveSession:
         on_audio: Callable[[bytes], None] | None = None,
         on_input_transcription: Callable[[str], None] | None = None,
         on_interrupt: Callable[[], None] | None = None,
+        reconnect_context: Callable[[], str] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.model = model.removeprefix("models/")
-        self._key = api_key
         self.base_url = (base_url or DEFAULT_BASE_URL).rstrip("/")
+        self._keys = GeminiKeys(api_key, self.base_url)
         self.config = config or LiveSessionConfig()
         self.system_instruction = system_instruction
         self.tools = tuple(tools)
@@ -242,6 +244,7 @@ class GeminiLiveSession:
         self.on_audio = on_audio
         self.on_input_transcription = on_input_transcription
         self.on_interrupt = on_interrupt
+        self._reconnect_context = reconnect_context
         self._clock = clock
 
         self._ws_cm: Any = None
@@ -252,6 +255,7 @@ class GeminiLiveSession:
         self._closed = False
         self.last_send_at: float | None = None
         self._recovery: asyncio.Task | None = None
+        self._key_changed = False
 
     @property
     def reconnecting(self) -> bool:
@@ -266,19 +270,40 @@ class GeminiLiveSession:
 
     async def connect(self, timing: StreamTiming | None = None) -> None:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
+        while True:
+            try:
+                await self._connect(timing)
+                if self._recovery is None:
+                    self._key_changed = False
+                return
+            except GeminiKeyRejected:
+                if not self._advance_key():
+                    raise
+
+    def _advance_key(self) -> bool:
+        if not self._keys.advance(self._keys.current):
+            return False
+        self.state.resumption_handle = self.state.resumption_handle_at = None
+        self.state.resumable = False
+        self._key_changed = True
+        return True
+
+    async def _connect(self, timing: StreamTiming | None) -> None:
         self._closed = False
         url = build_ws_url(self.base_url)
         ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
         cm = connect(
             url,
             ssl=ssl_ctx,
-            additional_headers={"x-goog-api-key": self._key},
+            additional_headers={"x-goog-api-key": self._keys.current},
             proxy=ws_proxy(url),
         )
         try:
             self._ws = await cm.__aenter__()
         except InvalidStatus as exc:
             status = exc.response.status_code
+            if status in (400, 401, 403) and rejected_key_body(exc.response.body):
+                raise GeminiKeyRejected("The Gemini Live API key is expired or invalid") from None
             raise _LiveConnectionError(
                 f"Gemini Live handshake failed (HTTP {status})", temporary=status in (408, 429) or status >= 500
             ) from exc
@@ -301,15 +326,28 @@ class GeminiLiveSession:
                 raise self._ws_closed_error(exc) from exc
             self.last_send_at = self._clock()
             await self._await_setup_complete()
+            if self._key_changed and self._recovery is not None and self._reconnect_context is not None:
+                context = self._reconnect_context()
+                if context:
+                    # Seed the fresh session before letting audio or a new request in.
+                    turns = [{"role": "user", "parts": [{"text": context}]}]
+                    try:
+                        await self._ws.send(json.dumps({"clientContent": {"turns": turns, "turnComplete": False}}))
+                    except ConnectionClosed as exc:
+                        raise self._ws_closed_error(exc) from exc
+                    self.last_send_at = self._clock()
         except BaseException:
             # A socket that never finished setup is closed, not left in self._ws.
             await self._close_socket()
             raise
 
-    def _ws_closed_error(self, exc: ConnectionClosed) -> _LiveConnectionError:
+    def _ws_closed_error(self, exc: ConnectionClosed) -> _LiveConnectionError | GeminiKeyRejected:
         close = exc.rcvd or exc.sent
         code = close.code if close is not None else 1006
-        reason = redact((close.reason or "").strip(), (self._key,)) if close is not None else ""
+        raw_reason = close.reason if close is not None else ""
+        if rejected_key_reason(raw_reason):
+            return GeminiKeyRejected("Gemini Live: API key not valid or expired")
+        reason = redact(raw_reason.strip(), (self._keys.current or "",))
         detail = f"code={code}, reason={reason}" if reason else f"code={code}"
         return _LiveConnectionError(
             f"Gemini Live WebSocket closed ({detail})",
@@ -336,10 +374,12 @@ class GeminiLiveSession:
             msg = _decode_ws_message(raw)
             self._handle_control_fields(msg)
             if "error" in msg:
+                if rejected_key(msg["error"]):
+                    raise GeminiKeyRejected("The Gemini Live API key is expired or invalid")
                 status = msg["error"].get("status") or msg["error"].get("code") or "unknown"
                 status = str(status)
                 raise _LiveConnectionError(
-                    f"Gemini Live setup error: {redact(status, (self._key,))}",
+                    f"Gemini Live setup error: {redact(status, (self._keys.current or '',))}",
                     temporary=status in {"408", "429", "500", "502", "503", "504", "RESOURCE_EXHAUSTED",
                                          "INTERNAL", "UNAVAILABLE", "DEADLINE_EXCEEDED"},
                     rejected_handle=status in {"400", "INVALID_ARGUMENT", "FAILED_PRECONDITION", "NOT_FOUND", "404"},
@@ -400,6 +440,9 @@ class GeminiLiveSession:
         while True:
             if self.state.go_away_received and self.state.valid_handle(self._clock()):
                 await self._reopen()
+            if self._key_changed:
+                self._key_changed = False
+                return {"serverContent": {"interrupted": True}}
             ws = self._ws
             if ws is None:
                 raise ProviderError("Gemini Live WebSocket is not connected")
@@ -409,7 +452,10 @@ class GeminiLiveSession:
                 closed = self._ws_closed_error(exc)
                 if self._closed:
                     raise closed from exc
-                if closed.rejected_handle and self.state.resumption_handle:
+                if isinstance(closed, GeminiKeyRejected):
+                    if not self._advance_key():
+                        raise closed from None
+                elif closed.rejected_handle and self.state.resumption_handle:
                     self.state.resumption_handle = self.state.resumption_handle_at = None
                     self.state.resumable = False
                 elif not closed.temporary:
@@ -417,6 +463,11 @@ class GeminiLiveSession:
                 await self._reopen()
                 continue
             msg = _decode_ws_message(raw)
+            if rejected_key(msg.get("error")):
+                if not self._advance_key():
+                    raise GeminiKeyRejected("The Gemini Live API key is expired or invalid")
+                await self._reopen()
+                continue
             self._handle_control_fields(msg)
             return msg
 
@@ -433,6 +484,8 @@ class GeminiLiveSession:
                 try:
                     await self.connect()
                     return
+                except GeminiKeyRejected:
+                    raise
                 except _LiveConnectionError as exc:
                     if handle and exc.rejected_handle:
                         self.state.resumption_handle = self.state.resumption_handle_at = None

@@ -201,7 +201,12 @@ class WireGate(SafetyGate):
         own_close = cmd.verb == "press" and verdict.reason == f"{CLOSE_REASON}: {'+'.join(sorted(cmd.args['keys']))}"
         if own_close and s.live is not None and s.live.closes_unasked(cmd):
             return True
-        if s.live is not None and not self.held_keys() and RECHECK_REASON not in verdict.reason and await s.live.clears_unasked(cmd):
+        if (
+            s.live is not None
+            and not self.held_keys()
+            and RECHECK_REASON not in verdict.reason
+            and await s.live.clears_unasked(cmd)
+        ):
             return True
         await s.label("Waiting for you")
         # A floor on the target names what the line lands on: `press space

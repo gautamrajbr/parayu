@@ -10,7 +10,7 @@ resumption (past the 10-minute socket cap and the 120 s idle close).
 from __future__ import annotations
 
 import base64
-from typing import Any, AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Callable, Sequence
 
 from ..providers.base import Message
 from ..providers.gemini_live import (
@@ -88,7 +88,11 @@ class GeminiLiveBackend:
             max_reconnects=1_000_000,
         )
         self.session: GeminiLiveSession | None = None
+        self._reconnect_context: Callable[[], str] | None = None
         self.frames_sent = 0
+
+    def set_reconnect_context(self, snapshot: Callable[[], str]) -> None:
+        self._reconnect_context = snapshot
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         self.session = GeminiLiveSession(
@@ -98,6 +102,7 @@ class GeminiLiveBackend:
             config=self.config,
             system_instruction=system,
             tools=tools,
+            reconnect_context=self._reconnect_context,
         )
         await self.session.connect()
 
