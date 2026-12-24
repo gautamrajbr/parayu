@@ -9,6 +9,7 @@ Both signs are needed. Many apps do not say what a field holds, and a wrong
 "did not land" would have the text typed twice."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -208,13 +209,201 @@ def test_a_dropdown_that_kept_its_old_choice_is_reported():
     plan = {**el("combobox", "Plan", 40, 60), "value": "Free"}
     a, _calls, act = agent([plan, SAVE])
     out = asyncio.run(a.tool_act(['click @"Plan"', 'type "Team"', "press enter", 'click @"Save"']))
-    assert out["note"] == ACT_WRONG_CHOICE and out["not_chosen"] == ['Plan shows "Free", not "Team"']
+    assert out["ok"] is False and out["error"] == ACT_WRONG_CHOICE and out["not_chosen"] == ['Plan shows "Free", not "Team"']
 
-    def choose(lines):
-        plan["value"] = "Team"
+    # The same steps again are the repair, not a repeat.
+    act.reset_mock()
+    asyncio.run(a.tool_act(['click @"Plan"', 'type "Team"', "press enter", 'click @"Save"']))
+    assert sent(act)[0] == "click 80 72"
+
+
+def test_typing_in_an_open_dropdown_clicks_the_choice():
+    # Without Enter a web page's list drops what was typed at the next click.
+    plan = {**el("combobox", "Plan", 40, 60), "value": "Free"}
+    screen = [plan, SAVE, el("row", "Free", 40, 400)]
+    choices = [el("row", "Free", 40, 90), el("row", "Team", 40, 120), el("row", "Team lead", 40, 150)]
+    a, _calls, act = agent(screen)
+
+    def app(lines):
+        if lines[0] == "click 80 72":
+            screen.extend(choices)
+        elif lines[0] == "click 80 132":
+            plan["value"] = "Team"
+            del screen[3:]
         return [f"{lines[0]} (ok)"]
 
-    act.side_effect = choose
-    b, _calls, act = agent([plan, SAVE])
-    act.side_effect = choose
-    assert "not_chosen" not in asyncio.run(b.tool_act(['click @"Plan"', 'type "Team"', "press enter"]))
+    act.side_effect = app
+    out = asyncio.run(a.tool_act(['click @"Plan"', 'type "team"', "press enter", 'click @"Save"']))
+    assert out["ok"] is True and "not_chosen" not in out
+    # Enter after it would send the form.
+    assert sent(act) == ["click 80 72", "click 80 132", "click 80 312"]
+
+
+def test_a_dropdown_without_that_choice_is_typed_in():
+    plan = {**el("combobox", "Search", 40, 60), "value": ""}
+    a, _calls, act = agent([plan, SAVE, el("row", "cats", 40, 400)])
+    asyncio.run(a.tool_act(['click @"Search"', 'type "cats"', "press enter"]))
+    assert sent(act) == ["click 80 72", 'type "cats"', "press enter"]  # that row was there before the click
+
+
+def test_keys_after_opening_a_folder_wait_until_it_is_open():
+    # Ctrl+V went into the folder that was still showing.
+    screen = [el("row", "Trips", 40, 60)]
+    a, calls, act = agent(screen)
+    left = []
+
+    def app(lines):
+        if lines[0].startswith("double"):
+            left.append(len(calls) + 3)
+        elif lines[0] == "press ctrl+v":
+            assert not screen, "pasted before the folder opened"
+        return [f"{lines[0]} (ok)"]
+
+    ask = a.resolver.ax_query
+
+    async def ax_query():
+        found = await ask()
+        if left and len(calls) >= left[0]:
+            screen.clear()
+        return found
+
+    a.resolver.ax_query = ax_query
+    act.side_effect = app
+    out = asyncio.run(a.tool_act(['double @"Trips"', "press ctrl+v"]))
+    assert out["ok"] is True and sent(act)[-1] == "press ctrl+v"
+
+
+def test_a_dropdown_may_be_clicked_again():
+    # The first click only closed another list; "already ran" ended the form.
+    plan = {**el("combobox", "Plan", 40, 60), "value": "Free"}
+    a, _calls, act = agent([plan, SAVE])
+    asyncio.run(a.tool_act(['click @"Save"', 'click @"Plan"']))
+    assert asyncio.run(a.tool_act(['click @"Plan"'])).get("repeated") is None
+    assert sent(act)[-1] == "click 80 72"
+
+
+def test_the_same_text_goes_into_the_next_place_that_was_clicked():
+    # "Trips" went into nothing; after Rename it was refused as a repeat.
+    a, _calls, act = agent([el("button", "Rename", 40, 60), SAVE])
+    asyncio.run(a.tool_act(['type "Trips"', "press enter"]))
+    asyncio.run(a.tool_act(['click @"Rename"']))
+    out = asyncio.run(a.tool_act(['type "Trips"', "press enter"]))
+    assert out.get("repeated") is None and sent(act)[-2:] == ['type "Trips"', "press enter"]
+    # Straight after itself it is still a repeat.
+    assert asyncio.run(a.tool_act(['type "Trips"', "press enter"]))["repeated"] is True
+
+
+def test_text_after_win_r_waits_for_the_run_box():
+    a, _calls, act = agent([SAVE])
+    front, asked = [1], []
+
+    def foreground():
+        asked.append(1)
+        if len(asked) == 4:
+            front[0] = 2
+        return front[0]
+
+    a.s.mode, a.s.app_windows = "drive", SimpleNamespace(api=SimpleNamespace(foreground=foreground), front=lambda: "x")
+
+    def app(lines):
+        if lines[0].startswith("type"):
+            assert front[0] == 2, "typed into the window behind"
+        return [f"{lines[0]} (ok)"]
+
+    act.side_effect = app
+    out = asyncio.run(a.tool_act(["press win+r", 'type "control"']))
+    assert out["ok"] is True and sent(act) == ["press win+r", 'type "control"']
+
+
+def test_typing_from_field_to_field_does_not_start_on_a_button():
+    a, _calls, act = agent([SAVE])
+    a.s.state = {"ax_focus": {"role": "button", "title": "Save order"}}
+    out = asyncio.run(a.tool_act(['type "12"', "press tab", 'type "1.20"', "press enter"]))
+    assert out["ok"] is False and 'button "Save order"' in out["error"] and sent(act) == []
+    asyncio.run(a.tool_act(['type "12+34="']))  # Calculator takes text on a button
+    a.s.state = {"ax_focus": {"role": "field", "title": "Quantity"}}
+    asyncio.run(a.tool_act(['type "12"', "press tab", 'type "1.20"']))
+    assert sent(act) == ['type "12+34="', 'type "12"', "press tab", 'type "1.20"']
+
+
+def asked(a, words):
+    a._asked = (a.user_inputs, words)
+
+
+def test_what_the_user_said_not_to_do_is_not_done():
+    send, dont = el("button", "Send message", 40, 60), el("button", "Don't save", 40, 100)
+    a, _calls, act = agent([send, dont, SAVE])
+    asked(a, "Open the run box and type control but do not press enter.")
+    out = asyncio.run(a.tool_act(['type "control"', "press enter"]))
+    assert out["ok"] is False and "not to press enter" in out["error"] and sent(act) == ['type "control"']
+    asked(a, "Write it down, but don't send it.")
+    assert "not to send" in asyncio.run(a.tool_act(['click @"Send message"']))["error"]
+    asked(a, "Close it and don\u2019t save.")
+    assert "not to save" in asyncio.run(a.tool_act(['click @"Save"']))["error"]
+    assert asyncio.run(a.tool_act(['click @"Don\'t save"']))["ok"] is True
+    # Words from before the last request bar nothing.
+    a.user_inputs += 1
+    assert asyncio.run(a.tool_act(['click @"Send message"']))["ok"] is True
+
+
+def test_another_file_than_the_one_named_is_questioned_once():
+    rows = [el("row", "beach.txt", 40, 60), el("row", "zebra.txt", 40, 100), el("row", "Trips", 40, 140)]
+    a, _calls, act = agent(rows)
+    asyncio.run(a.resolver.refresh())
+    asked(a, "Move the zebra file into the trips folder.")
+    assert asyncio.run(a.tool_act(['click @"Trips"']))["ok"] is True
+    out = asyncio.run(a.tool_act(['double @"beach.txt"']))
+    assert out["ok"] is False and '"zebra.txt"' in out["error"] and sent(act) == ["click 80 152"]
+    assert asyncio.run(a.tool_act(['double @"beach.txt"']))["ok"] is True
+
+
+def test_after_a_choice_the_act_waits_until_the_page_is_back():
+    plan, screen = {**el("combobox", "Plan", 40, 60), "value": "Free"}, []
+    screen += [plan, SAVE]
+    a, calls, act = agent(screen)
+    closed = []
+
+    def app(lines):
+        if lines[0] == "click 80 72":
+            screen.append(el("row", "Team", 40, 120))
+        elif lines[0] == "click 80 132":
+            plan["value"] = "Team"
+            screen.clear()  # while the list closes, nothing can be read
+            closed.append(len(calls))
+        elif lines[0] == "click 80 312":
+            assert screen, "clicked while the list was closing"
+        return [f"{lines[0]} (ok)"]
+
+    ask = a.resolver.ax_query
+
+    async def ax_query():
+        if closed and len(calls) >= closed[0] + 3 and not screen:
+            screen.extend([plan, SAVE])
+        return await ask()
+
+    a.resolver.ax_query = ax_query
+    act.side_effect = app
+    out = asyncio.run(a.tool_act(['click @"Plan"', 'type "Team"', 'click @"Save"']))
+    assert out["ok"] is True and sent(act) == ["click 80 72", "click 80 132", "click 80 312"]
+
+
+def test_a_name_missing_for_a_moment_is_looked_for_again():
+    screen = [el("button", "Next", 40, 60)]
+    a, _calls, act = agent(screen)
+    looks, find = [], a.resolver.find
+
+    async def slow(desc, **kw):
+        looks.append(desc)
+        if looks.count("Save") == 2:
+            screen.append(SAVE)
+        return await find(desc, **{**kw, "wait_s": 0.0})
+
+    a.resolver.find = slow
+    out = asyncio.run(a.tool_act(['click @"Next"', 'click @"Save"']))
+    assert out["ok"] is True and sent(act)[-1] == "click 80 312"
+    # Not after nothing ran: then the model is told at once.
+    looks.clear()
+    b, _calls, act = agent([SAVE])
+    b.resolver.find = slow
+    out = asyncio.run(b.tool_act(['click @"Gone"']))
+    assert out["ok"] is False and looks == ["Gone"]

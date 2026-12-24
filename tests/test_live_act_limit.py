@@ -32,14 +32,14 @@ def recording_agent():
     return agent, act, turns, resolve
 
 
-def test_the_limit_is_twelve_and_the_model_is_told():
-    assert ACT_LINE_LIMIT == 12
+def test_the_limit_fits_a_long_form_and_the_model_is_told():
+    assert ACT_LINE_LIMIT == 24
     act = next(t for t in TOOLS if t.name == "act")
     assert f"at most {ACT_LINE_LIMIT}" in act.parameters["properties"]["lines"]["description"]
 
 
 @pytest.mark.parametrize("multiline", [False, True])
-@pytest.mark.parametrize("count", [13, 20])
+@pytest.mark.parametrize("count", [25, 40])
 def test_oversized_act_is_refused_before_any_line_is_sent(count, multiline):
     # Condition 1: no turn taken, no target looked up, nothing reaches the screen.
     agent, act, turns, resolve = recording_agent()
@@ -51,7 +51,7 @@ def test_oversized_act_is_refused_before_any_line_is_sent(count, multiline):
     act.assert_not_awaited()
 
 
-@pytest.mark.parametrize("count", [13, 20])
+@pytest.mark.parametrize("count", [25, 40])
 def test_oversized_act_refusal_says_how_many_lines_are_allowed(count):
     # Condition 2: the refusal names the limit, not the size of the request.
     agent, _act, _turns, _resolve = recording_agent()
@@ -73,7 +73,7 @@ def test_a_batch_at_the_limit_runs_every_line(multiline):
 def test_redelivered_oversized_call_never_runs_a_prefix():
     async def run():
         agent, act, turns, _resolve = recording_agent()
-        event = LiveEvent("tool_call", name="act", call_id="a", args={"lines": ["press tab"] * 13})
+        event = LiveEvent("tool_call", name="act", call_id="a", args={"lines": ["press tab"] * (ACT_LINE_LIMIT + 1)})
         await agent._on_event(event)
         await asyncio.gather(*list(agent.tasks))
         await agent._on_event(event)

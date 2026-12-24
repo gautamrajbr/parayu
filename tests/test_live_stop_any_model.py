@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 from freefall.capture.ring import FrameRing
 from freefall.clock import SessionClock
-from freefall.live.agent import BARGED_IN, LiveAgent
+from freefall.live.agent import BARGED_IN, BARGED_PART, LiveAgent
 from freefall.live.base import LiveEvent
 from freefall.live.fake import FakeLiveBackend
 from freefall.types import Frame
@@ -58,8 +58,10 @@ def test_talking_over_a_running_act_stops_it_before_the_next_line():
 
     asyncio.run(run())
     assert 'click @"Save"' not in ran and len(ran) <= 2, ran
+    # Told only that it was stopped, the model went on as if all of it had run.
     result = a._reply.await_args.args[1]
-    assert result == {"ok": False, "error": BARGED_IN}
+    assert result["ok"] is False and result["error"] == BARGED_IN and result["note"] == BARGED_PART
+    assert result["done"] == ['click @"Name" (ok)'] and result["not_run"] == LINES[1:]
 
 
 def test_a_spoken_stop_in_pieces_stops_after_a_moment_and_refuses_what_comes_late():

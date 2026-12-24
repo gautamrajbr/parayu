@@ -20,7 +20,7 @@ import json
 import re
 import statistics
 import time
-from collections import deque
+from collections import Counter, deque
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from io import BytesIO
@@ -98,6 +98,7 @@ This is Windows, not a Mac. Never write cmd or the Dock, Finder or Spotlight.
 - When a name or word was not heard clearly and the action could close, send, delete or run something, ask in a few words instead of guessing.
 - Shortcuts use ctrl: ctrl+c copy, ctrl+v paste, ctrl+n new, ctrl+s save, ctrl+w close a tab or document, ctrl+a select all, ctrl+z undo, ctrl+f find, ctrl+r reload, ctrl+l address bar, ctrl+tab next tab, ctrl+shift+tab previous tab, ctrl+1 to ctrl+8 that tab, ctrl+9 the last tab, ctrl+shift+t reopen a closed tab, alt+left back, alt+right forward, f11 full screen, win+shift+s screenshot, win+v clipboard history. Prefer a shortcut to clicking when one does the job.
 - In Calculator, type the whole sum in one line, type "12+34=", then read the display in the new list. Click its buttons only when the user asks for that.
+- To make a new folder in File Explorer: press ctrl+shift+n, type its name, press enter, in one act.
 - To move a file or folder: click it, press ctrl+x, open the folder it goes to (double click it), then press ctrl+v. ctrl+c instead of ctrl+x copies it.
 - Volume: press volumedown or press volumeup, one line each, 5 lines for a normal change (one press is 2 percent), press mute to mute or unmute. They work in every app and in full screen. Never use the arrow keys, clicks or the player for volume: in a video left and right skip.
 - To scroll, act with the one line press pagedown (or press pageup); to the end or the top of a page, press end or press home. "Scroll", "scroll it" or "more" means one press pagedown: do it, never ask or talk about it.
@@ -176,7 +177,16 @@ _PRESS_LINE = re.compile(r"^\s*press\b", re.I)
 # What must not go into a dialog the model was not told of. Esc and the
 # shortcuts with a modifier answer no question.
 _DROPDOWNS = ("combobox", "popupbutton", "menubutton")
-DROPDOWN_OPEN_S = 0.2
+DROPDOWN_OPEN_S = 0.6  # at most: the list of a dropdown is looked for this long
+_ROWS = ("row", "option", "listitem", "menuitem", "cell")
+OPENED_WAIT_S = 2.0
+LOOKS_AGAIN = 2  # after a line that ran, a name that is not on screen is looked for again
+LOOK_AGAIN_S = 0.3
+FRONT_READY_S = 0.15  # a window that just came up takes keys a moment later
+_OPENS_WINDOW = re.compile(r"^\s*press\s+(win|meta|(win|meta)\+[aeinqrsx]|alt\+tab)\s*$", re.I)
+_TAB = re.compile(r"^\s*press\s+tab\s*$", re.I)
+_POINTS = re.compile(r"^\s*(click|double)\b", re.I)
+_ENTER = re.compile(r"^\s*press\s+(enter|return)\s*$", re.I)
 _BLIND_KEYS = re.compile(r"^\s*(type\b|press\s+(enter|return|space|tab|[a-z0-9])\s*$)", re.I)
 _SUBMITS = re.compile(r"^\s*press\s+(enter|return)\b", re.I)
 # A repeated act that ended on `wait change`: the wait did not run either.
@@ -311,7 +321,7 @@ def live_tools(checks: bool = True, windows: bool = False) -> list[ToolSpec]:
 
 LIVE_PROMPT = live_prompt()
 
-ACT_LINE_LIMIT = 12
+ACT_LINE_LIMIT = 24  # a form of ten fields in one act; at 12 it was refused and sent again in parts
 # A line the client refuses as stale_target (the screen changed since the frame
 # its place came from; seen on Windows for the click after a `type` in one act)
 # is found again on the next frame and tried again this many times.
@@ -336,6 +346,10 @@ ACT_REPEATED = (
     "Not run again: this step already ran and succeeded. The screen is being refreshed; "
     "look at the new frame before acting. If the user asked for the step more than once, "
     "send the repeats as separate lines of one act."
+)
+ACT_EARLY = (
+    "Done: this step already ran while the user was still speaking, and it worked. Do not do it again or another way; "
+    "go on with what is left of the request, if anything."
 )
 # An act made only of these lines moves around without changing anything, and
 # people do ask for it again and again without speaking (scrolling a page while
@@ -561,6 +575,25 @@ OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 PLAYBACK_SLACK_S = 1.0
 NOT_PLAYING = float("-inf")
 BARGED_IN = "stopped: the user started talking over you"
+ACT_BARRED = "Not done: the user said not to {what}. Leave it as it is and tell them what is ready."
+ACT_OTHER_ROW = (
+    "This line did not run: {this} is not what the user named, and {that} is on screen. Click what the user named; "
+    "if you do mean {this}, send this line again."
+)
+_DONT = re.compile(
+    r"\b(?:don't|do not|never|without)\s+(?:(?:press|hit|click|pressing|hitting|clicking)\s+(?:the\s+|on\s+)*)?"
+    r"(enter|return|send|submit|save|delete|remove|buy|pay|order|post|publish|close)(?:ing)?\b"
+)
+_NEGATED = re.compile(r"\b(don't|do not|not|no|without|cancel)\b")
+_NAME_WORDS = re.compile(r"[^\W_]+")
+ACT_NO_FIELD = (
+    "Nothing ran: the focus is on {where}, not in a field, so the text would go nowhere useful. "
+    "Click the field first, and click each field by its number instead of using tab."
+)
+BARGED_PART = (
+    "The lines in done ran. The lines in not_run did not (the first of them may have started: read the screen list). "
+    "Send those again if the request still needs them."
+)
 HEARD_STOP = "refused: the user said stop; nothing runs until they ask again"
 SPOKE_AGAIN = (
     "not run: the user started talking again before this ran, so they had not finished."
@@ -1717,7 +1750,7 @@ class LiveAgent:
             reconnects = getattr(self.backend, "reconnects", 0)
             needs_full = self._list_reconnects != reconnects
             text, entries = r.screen.build(elements, not_answering=self._front_not_answering())
-            if (not needs_full and text == r.screen.last_text) or (not entries and not r.screen.sent):
+            if (not needs_full and resolve.steady(text) == resolve.steady(r.screen.last_text)) or (not entries and not r.screen.sent):
                 return False
             wire = text if needs_full else r.screen.format_update(text, entries)
             try:
@@ -1851,6 +1884,8 @@ class LiveAgent:
                     self._silent_check = asyncio.create_task(self._note_if_silent(self.user_inputs))
             heard = self.user_text + ev.text
             self.user_text = heard if not ev.final else ev.text
+            if self.user_text.strip():
+                self._asked = (self.user_inputs, self.user_text)
             if ev.final:
                 self._remember_live_user()
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
@@ -2566,6 +2601,11 @@ class LiveAgent:
             barged = ev.call_id in self._barged
             self._barged.discard(ev.call_id)
             result = {"ok": False, "error": BARGED_IN if barged else "stopped by the user"}
+            done, batch = getattr(self, "_act_so_far", None) or ([], ())
+            if barged and ev.name == "act" and done:
+                # Told only "stopped", the model went on as if To and Subject
+                # were filled in, and sent a mail without them.
+                result |= {"done": list(done), "not_run": list(batch[len(done) :]), "note": BARGED_PART}
             await self._reply(ev, result)
             raise
         except TypeError as exc:
@@ -3134,7 +3174,9 @@ class LiveAgent:
         if getattr(self, "_early_task", None) is not None and not _EARLY.get():
             asked, lines = lines, await self._after_early(lines)
             if not lines:
-                return await self._repeated(tuple(asked))
+                out = await self._repeated(tuple(asked))
+                # "Not run again" had the model open Calculator another way.
+                return await self._with_screen({**out, "done": [f"{x} (ok)" for x in asked], "note": ACT_EARLY})
         # Refuse an oversized batch before taking the turn or sending a line.
         # Running only its first lines and reporting success would make the
         # model retry the whole batch and repeat the part that already ran.
@@ -3149,8 +3191,11 @@ class LiveAgent:
         batch = tuple(lines)  # the checked batch, unchanged across awaits
         key = act_key(batch)
         done: list[str] = []
+        self._act_so_far = (done, batch)
         changed = ""  # what the last `wait change` line saw
         not_shown: list[dict] = []  # typed text that did not land (_not_shown)
+        if (where := self._no_field_for_tabs(batch)) is not None:
+            return await self._with_screen({"ok": False, "done": done, "error": ACT_NO_FIELD.format(where=where)})
         # The lines that wait for a target, read before anything runs: one
         # that cannot be read stops the act before its first line.
         waits = [wait_for_line(line) for line in batch]
@@ -3177,6 +3222,14 @@ class LiveAgent:
             }
             clicked_recent = self._within_window(getattr(self, "_clicked", {}), same_input)
             clicked_since_input = set(clicked_recent)
+            # Text for the place the act before it clicked: `click #211`
+            # (Rename), then `type "Trips"`, `press enter` a second time.
+            elsewhere = (
+                last is not None
+                and not any(_POINTS.match(k) for k in key)
+                and any(_POINTS.match(k) for k in last[0])
+                and not any(_TEXT_LINE.match(k) for k in last[0])
+            )
             if (
                 # An act that waits for its target is left to the rule for
                 # batches further down: a lone wait may be asked for again.
@@ -3203,7 +3256,11 @@ class LiveAgent:
                         any(_TEXT_LINE.match(k) for k in lines)
                         and (
                             lines <= set(last[0])
-                            or (not all(_TEXT_LINE.match(k) for k in lines) and lines <= ran_since_input)
+                            or (
+                                not elsewhere
+                                and not all(_TEXT_LINE.match(k) for k in lines)
+                                and lines <= ran_since_input
+                            )
                         )
                     )
                 )
@@ -3231,6 +3288,7 @@ class LiveAgent:
             if (
                 len(key) >= 2
                 and not nav
+                and not elsewhere
                 and earlier is not None
                 and self.s.clock.now() - earlier < self.REPEAT_WINDOW_S
             ):
@@ -3260,6 +3318,7 @@ class LiveAgent:
                 # the field once the act has run (_not_shown).
                 typed: list[dict] = []
                 focused: dict | None = None
+                chosen_now = False  # the line before clicked the choice it was to type in a dropdown
                 shown_before = await self._field_values() if any(_TEXT_LINE.match(k) for k in key) else {}
                 last_click_target: tuple[str, str] | None = None
                 # Dialogs that were up before the act are part of its plan;
@@ -3287,12 +3346,21 @@ class LiveAgent:
                         waited = time.perf_counter() - waited
                         done.append(f"{line.strip()} (ok: on screen after {waited:.1f} s)")
                         continue
+                    choice: tuple[tuple[str, str], tuple[int, int]] | None = None
                     for attempt in range(STALE_RETRIES + 1):
                         before = self.s.ring.newest()
                         self._resolved_targets = []
                         self._act_lines_ran = len(ran)  # a name is looked up afresh after them (_described)
                         try:
-                            resolved, err = await self._resolve_line(line.strip(), **reveal)
+                            for look in range(LOOKS_AGAIN + 1):
+                                resolved, err = await self._resolve_line(line.strip(), **reveal)
+                                if not (err and ran and err.startswith("could not find")) or self._new_dialog(dialogs):
+                                    break
+                                if look < LOOKS_AGAIN:
+                                    # What the line before it did is still
+                                    # under way: while a list closes, a page
+                                    # reads as almost empty (1 form in 10).
+                                    await asyncio.sleep(LOOK_AGAIN_S)
                         finally:
                             self._act_lines_ran = 0
                         if err and ran and self._new_dialog(dialogs):
@@ -3344,6 +3412,9 @@ class LiveAgent:
                             and attempt == 0
                             and last is not None
                             and click_m is not None
+                            # A dropdown opens and closes: the second click
+                            # is needed when the first one only closed it.
+                            and not self._hits_dropdown()
                             and (
                                 same_name
                                 or (
@@ -3359,6 +3430,9 @@ class LiveAgent:
                         ):
                             self._last_act = (last[0], last[1], last[2], self.s.clock.now())
                             return await self._repeated(batch)
+                        if (no := self._not_asked(resolved, click_m is not None)) is not None:
+                            self._count_undoable(ran)
+                            return await self._with_screen({"ok": False, "done": done, "error": no})
                         if len(batch) == 1 and cur_target is not None and cur_target[1]:
                             last_click_target = cur_target
                         act_frame = self.s.ring.newest()
@@ -3367,7 +3441,15 @@ class LiveAgent:
                         if focused is not None and focused["field"][0] in _DROPDOWNS and _TEXT_LINE.match(resolved):
                             # Its list is still coming up: "Team" typed 20 ms
                             # after the click was lost, and "Free" was saved.
-                            await asyncio.sleep(DROPDOWN_OPEN_S)
+                            choice = await self._choice(line, focused["rows"])
+                            resolved = f"click {choice[1][0]} {choice[1][1]}" if choice else resolved
+                        elif chosen_now and _ENTER.match(line):
+                            done.append(f"{line.strip()} (ok: not needed, the choice is made)")
+                            chosen_now = False
+                            status = ""
+                            break
+                        rows = self._rows() if click_m is not None else {}
+                        front = self._front_window() if _OPENS_WINDOW.match(resolved) else None
                         switched = await self._switch_to_open(resolved)
                         out = [switched] if switched else await self.s.live_act([resolved])
                         status = out[-1] if out else "no result"
@@ -3381,15 +3463,20 @@ class LiveAgent:
                         self.stale_retries += 1
                         seq = before.seq if before is not None else -1
                         await self.s.ring.wait_for(lambda f, seq=seq: f.seq > seq, STALE_WAIT_S)
+                    if not status:
+                        continue
+                    chosen_now = choice is not None
                     # What was clicked, by name: "click 470 199 (ok)" let the
                     # model take a click on the wrong row for the right one.
-                    done.append(_with_name(status, cur_target[1] if cur_target is not None else ""))
+                    done.append(_with_name(status, cur_target[1] if cur_target else _TYPED.match(line)[1] if choice else ""))
                     ran.append(resolved)
                     if click_m is not None:
                         ran_names[resolved] = cur_target[1] if cur_target is not None else ""
                         found = self._resolved_targets[0] if len(self._resolved_targets) == 1 else None
                         rn = role_and_name(found.label) if found is not None else None
-                        focused = {"field": rn, "click": line.strip(), "resolved": resolved} if rn else None
+                        focused = {"field": rn, "click": line.strip(), "raw": line, "resolved": resolved} if rn else None
+                        if focused is not None and rn[0] in _DROPDOWNS:
+                            focused["rows"] = set(rows)
                         into = place if rn and rn[0] == "field" else None
                     elif focused is not None and (m_typed := _TYPED.match(line)) and not act_failed(status):
                         typed.append({**focused, "line": line.strip(), "text": m_typed.group(1)})
@@ -3403,6 +3490,22 @@ class LiveAgent:
                             self.denials += 1
                         self._count_undoable(ran[:-1])  # the lines before it did run
                         return {"ok": False, "done": done, "error": status}
+                    keys_next = i + 1 < len(batch) and (
+                        _TEXT_LINE.match(batch[i + 1]) or _PRESS_LINE.match(batch[i + 1])
+                    )
+                    if choice is not None:
+                        # A click while the list closes only closes it.
+                        await self._opened(*choice, back=focused["field"] if focused is not None else None)
+                    elif (
+                        click_m is not None
+                        and click_m.group(1) == "double"
+                        and focused is not None
+                        and focused["field"][0] in _ROWS
+                        and keys_next
+                    ):
+                        await self._opened(focused["field"], place)
+                    elif keys_next and front is not None:
+                        await self._front_changed(front)
             scrolled = all(_SCROLL_LINE.match(line) for line in key)
             planned = getattr(self.s, "mode", None) == "dry-run"
             self._nav_moved = False
@@ -3431,6 +3534,12 @@ class LiveAgent:
                 post_diff, post_changed = await self._seen_after(seq_before, ran)
             not_shown = await self._not_shown(typed, shown_before) if typed and not planned else []
             wrong = await self._wrong_choices(typed) if typed and not planned else []
+            if wrong and not not_shown:
+                # The choice, and what came after it, may be sent again.
+                at = min(batch.index(t["raw"]) for *_, t in wrong)
+                again = set(act_key(batch[at:]))
+                key = tuple(k for k in key if k not in again)
+                ran = ran[:at]
             if not_shown:
                 # The model is shown the screen as it is now, whole, with
                 # whatever came up; a frame that did not change sent no list.
@@ -3477,8 +3586,10 @@ class LiveAgent:
             result["note"] = ACT_NOT_SHOWN
             result["not_shown"] = [f"{t['click']}, {t['line']}" for t in not_shown]
         if wrong and not not_shown:
-            result["note"] = ACT_WRONG_CHOICE
-            result["not_chosen"] = [f'{name} shows "{value}", not "{text}"' for name, value, text in wrong]
+            # Told as a failure: with ok true the model said "saved".
+            del result["note"]
+            result["ok"], result["error"] = False, ACT_WRONG_CHOICE
+            result["not_chosen"] = [f'{name} shows "{value}", not "{text}"' for name, value, text, _ in wrong]
         if not planned and getattr(self, "_watched_at", -1) == self.user_inputs:
             # The act answered a change the model was told of and does not
             # watch on: the model stopped after the first of "each new button".
@@ -3899,9 +4010,141 @@ class LiveAgent:
                 out.append(t)
         return out
 
-    async def _wrong_choices(self, typed: list[dict]) -> list[tuple[str, str, str]]:
+    def _no_field_for_tabs(self, batch: tuple[str, ...]) -> str | None:
+        """What has the focus, when an act that types and tabs from field to
+        field starts on a button: 21 such lines, sent after Save, went through
+        the browser's own bar and ended as a web search. None: go ahead (it
+        starts in a field, clicks one first, or nobody can say)."""
+        if not _TEXT_LINE.match(batch[0]) or not any(_TAB.match(x) for x in batch):
+            return None
+        focus = (getattr(self.s, "state", None) or {}).get("ax_focus")
+        role = str(focus.get("role") or "") if isinstance(focus, dict) else ""
+        return f"{role} {quote(str(focus.get('title') or '')[:60])}" if role in ("button", "link", "tab") else None
+
+    def _not_asked(self, line: str, click: bool) -> str | None:
+        """Why a line goes against the user's own words, or None: a button or
+        a key they said not to press ("type control, but do not press
+        enter"), or, once for each request, a row they did not name while
+        one they did is on screen ("move the zebra file", and beach.txt
+        clicked)."""
+        asked = getattr(self, "_asked", None)
+        if asked is None or asked[0] != self.user_inputs:
+            return None
+        said = asked[1].casefold().replace("\u2019", "'")
+        barred = {m.group(1) for m in _DONT.finditer(said)}
+        if _ENTER.match(line):
+            return ACT_BARRED.format(what="press enter") if barred & {"enter", "return"} else None
+        found = self._resolved_targets[0] if click and len(self._resolved_targets) == 1 else None
+        rn = role_and_name(found.label) if found is not None else None
+        if rn is None:
+            return None
+        name = rn[1].casefold().replace("\u2019", "'")
+        if not _NEGATED.search(name) and (verb := next((v for v in barred if re.search(rf"\b{v}\b", name)), None)):
+            return ACT_BARRED.format(what=f"{verb} ({rn[0]} {quote(rn[1][:60])})")
+        if rn[0] not in _ROWS or getattr(self, "_row_doubted", -1) == self.user_inputs:
+            return None
+        heard = {w for w in _NAME_WORDS.findall(said) if len(w) >= 4}
+        rows = {n: set(_NAME_WORDS.findall(n)) for n in self._rows()}
+        shared = Counter(w for words in rows.values() for w in words)
+        named = [n for n, words in rows.items() if any(w in heard and shared[w] == 1 for w in words)]
+        if not named or heard & set(_NAME_WORDS.findall(name)):
+            return None
+        self._row_doubted = self.user_inputs
+        return ACT_OTHER_ROW.format(this=quote(rn[1][:60]), that=" and ".join(quote(n[:60]) for n in named[:3]))
+
+    def _hits_dropdown(self) -> bool:
+        found = self._resolved_targets[0] if len(self._resolved_targets) == 1 else None
+        rn = role_and_name(found.label) if found is not None else None
+        return rn is not None and rn[0] in _DROPDOWNS
+
+    def _rows(self, elements: list[dict] | None = None) -> dict[str, dict]:
+        """What can be chosen on screen now, by its name in small letters."""
+        r = getattr(self, "resolver", None)
+        if elements is None and r is not None:
+            elements = r.known(fresh_s=None)
+        return {
+            " ".join(element_name(c).split()).casefold(): c
+            for c in elements or []
+            if isinstance(c, dict) and element_role(c) in _ROWS and not c.get("side") and rect_of(c)
+        }
+
+    async def _choice(self, line: str, before: set[str]) -> tuple[tuple[str, str], tuple[int, int]] | None:
+        """The choice a line types into a dropdown that was just opened, as
+        (role and name, place to click), or None: no such choice came up, so the text is typed. A web
+        page's list takes typed text as a search only: without Enter, the next
+        click closed it and the old choice stayed."""
+        m = _TYPED.match(line)
+        text = " ".join(m.group(1).split()).casefold() if m else ""
+        until = time.perf_counter() + DROPDOWN_OPEN_S
+        while text and self.resolver is not None:
+            try:
+                rows = self._rows(await self.resolver.refresh() or [])
+            except Exception:
+                rows = {}
+            if (row := rows.get(text)) is not None and text not in before:
+                x, y, w, h = rect_of(row)
+                return (element_role(row), element_name(row)), (round(x + w / 2), round(y + h / 2))
+            if any(k not in before for k in rows) or time.perf_counter() > until:
+                break  # its list is up and names no such choice
+            await asyncio.sleep(0.05)
+        return None
+
+    def _front_window(self) -> int | None:
+        """The window in front, as a number that says only whether it changed."""
+        windows = self._app_windows()
+        try:
+            return windows.api.foreground() if windows is not None else None
+        except Exception:  # noqa: BLE001 - a wait, never a reason to fail the act
+            return None
+
+    async def _front_changed(self, was: int) -> None:
+        """Wait until another window is in front than before a key that opens
+        one: "control", typed 20 ms after win+r, went to the window behind
+        the Run box."""
+        until = time.perf_counter() + OPENED_WAIT_S
+        while time.perf_counter() < until:
+            now = self._front_window()
+            if now is None:
+                return
+            if now and now != was:
+                await asyncio.sleep(FRONT_READY_S)
+                return
+            await asyncio.sleep(0.03)
+
+    async def _opened(
+        self, item: tuple[str, str], at: tuple[int, int] | None, back: tuple[str, str] | None = None
+    ) -> None:
+        """Wait until an item that was double-clicked has left its place: the
+        folder it opens is shown, or a window is over it. Ctrl+V sent 20 ms
+        after a double click on a folder pasted into the folder before it.
+        `back`: an element that must be on screen again as well (the dropdown
+        whose list closes: for a moment neither can be read)."""
+        until = time.perf_counter() + OPENED_WAIT_S
+        while self.resolver is not None and time.perf_counter() < until:
+            await asyncio.sleep(0.1)
+            try:
+                elements = await self.resolver.refresh()
+            except Exception:
+                return
+            if back is not None and not any(
+                (element_role(c), element_name(c)) == back for c in elements or [] if isinstance(c, dict)
+            ):
+                continue
+            if elements and not any(
+                (element_role(c), element_name(c)) == item
+                and (rect := rect_of(c))
+                and at is not None
+                and rect[0] <= at[0] <= rect[0] + rect[2]
+                and rect[1] <= at[1] <= rect[1] + rect[3]
+                for c in elements
+                if isinstance(c, dict)
+            ):
+                return
+
+    async def _wrong_choices(self, typed: list[dict]) -> list[tuple[str, str, str, dict]]:
         """Dropdowns that show another choice than the one typed for them:
-        (name, what it shows, what was typed). Only those the app reads out."""
+        (name, what it shows, what was typed, the typed entry). Only those
+        the app reads out."""
         chosen = [t for t in typed if t["field"][0] in _DROPDOWNS]
         if not chosen or self.resolver is None:
             return []
@@ -3913,7 +4156,7 @@ class LiveAgent:
         for t in chosen:
             value, text = " ".join(values.get(t["field"], "").split()), " ".join(t["text"].split())
             if value and text and text.casefold() not in value.casefold() and value.casefold() not in text.casefold():
-                out.append((t["field"][1], value[:80], text[:80]))
+                out.append((t["field"][1], value[:80], text[:80], t))
         return out
 
     async def _wait_change(self, w: WaitFor, *, after_lines: bool) -> tuple[str | None, str]:
