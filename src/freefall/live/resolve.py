@@ -239,6 +239,8 @@ def _target_words(target: str) -> tuple[list[str], set[str] | None, int | None]:
         if t in ROLE_WORDS:
             roles = (roles or set()) | ROLE_WORDS[t]
     content = [t for t in toks if t not in STOP and t not in ORDINALS and t not in ROLE_WORDS]
+    if not content and ordinal is None and (named := [t for t in toks if t in ("to", "from", "on", "in", "for")]):
+        content = named  # the field called "To", as every mail has one
     return content, roles, ordinal
 
 

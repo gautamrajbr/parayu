@@ -969,3 +969,9 @@ def test_what_a_full_list_leaves_out_is_still_clicked_by_name():
 def test_a_field_in_a_plain_page_has_no_panel():
     page = [e for e in editor(3) if e["title"] in ("jump-master - Antigravity IDE", "Message input")]
     assert "in panel" not in ScreenList().build(page)[0]
+
+
+def test_a_field_called_to_is_found_by_name():
+    to, subject = ({"role": "field", "title": t, "x": 9, "y": y, "w": 90, "h": 9} for t, y in (("To", 9), ("Subject", 40)))
+    assert match_ax("To", [subject, to])[0] is to and match_ax("the To field", [subject, to])[0] is to
+    assert match_ax("the subject", [to, subject])[0] is subject
