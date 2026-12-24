@@ -30,7 +30,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
-from ..commands import POINTER, VERB_ALIASES, VERBS, Command, Rejected, element_name, element_role, parse_line, quote
+from ..commands import POINTER, VERB_ALIASES, VERBS, Command, Rejected, element_dialog, element_name, element_role, parse_line, quote
 from ..decide.base import Question
 from ..elements import NOT_ANSWERING_REASON
 from ..redact import redact_provider_text
@@ -3744,26 +3744,31 @@ class LiveAgent:
                 out.setdefault((element_role(c), element_name(c)), value if isinstance(value, str) else "")
         return out
 
-    def _dialogs(self) -> dict[tuple, tuple[int, int, int, int]]:
-        """What sits in an open dialog now (the client marks it `layer`),
-        with its place, from what is known: the client is not asked."""
+    def _dialogs(self, modal: bool = False) -> dict[tuple, tuple[int, int, int, int]]:
+        """What sits in an open dialog now, with its place, from what is
+        known: the client is not asked. `modal`: only in one that is known to
+        take all input (`layer`); a page's own dialog, and a browser's alert,
+        only have the text around them."""
         r = getattr(self, "resolver", None)
         elements = r.known(fresh_s=1.0) if r is not None else None
         return {
             (element_role(c), element_name(c)): rect
             for c in elements or []
-            if isinstance(c, dict) and c.get("layer") == "dialog" and not c.get("side") and (rect := rect_of(c))
+            if isinstance(c, dict)
+            and (c.get("layer") == "dialog" or (not modal and element_dialog(c)))
+            and not c.get("side")
+            and (rect := rect_of(c))
         }
 
-    def _new_dialog(self, before: dict) -> list[tuple[int, int, int, int]]:
+    def _new_dialog(self, before: dict, modal: bool = False) -> list[tuple[int, int, int, int]]:
         """The places of what sits in a dialog that came up since `before`."""
-        return [rect for k, rect in self._dialogs().items() if k not in before]
+        return [rect for k, rect in self._dialogs(modal).items() if k not in before]
 
     def _in_the_way(self, place: tuple[int, int], before: dict) -> bool:
         """Did a dialog come up since `before` that `place` is not in? The app
         takes nothing outside it, and keys go to the dialog: a Return meant
         for a form would press its default button."""
-        new = self._new_dialog(before)
+        new = self._new_dialog(before, modal=True)
         if not new:
             return False
         left, top = min(r[0] for r in new), min(r[1] for r in new)

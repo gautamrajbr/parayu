@@ -10,6 +10,8 @@ Both signs are needed. Many apps do not say what a field holds, and a wrong
 
 import asyncio
 
+import pytest
+
 from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, ACT_NOT_SHOWN
 from test_live_wait_for import agent, el, sent
 
@@ -166,11 +168,13 @@ def test_a_dialog_already_up_does_not_stop_an_act():
     assert out["ok"] is True and len(sent(act)) == 4
 
 
-def test_a_dialog_that_hides_the_page_is_named_as_the_reason():
-    # Chrome lists nothing of the page while its alert is up.
+@pytest.mark.parametrize("mark", [{"layer": "dialog"}, {"dialog": "This page says Connection lost"}])
+def test_a_dialog_that_hides_the_page_is_named_as_the_reason(mark):
+    # Chrome lists nothing of the page while its alert is up, and Windows
+    # does not call that alert modal.
     name, company, elements = form()
     a, _calls, act = agent(elements)
-    ok = {**el("button", "OK", 380, 350), "layer": "dialog"}
+    ok = {**el("button", "OK", 380, 350), **mark}
 
     def run(lines):
         if lines[0].startswith("type"):
@@ -180,3 +184,20 @@ def test_a_dialog_that_hides_the_page_is_named_as_the_reason():
     act.side_effect = run
     out = asyncio.run(a.tool_act(LINES))
     assert out["error"] == ACT_IN_THE_WAY and 'button "OK"' in out["screen_list"] and len(out["done"]) == 2
+
+
+def test_a_pages_own_dialog_elsewhere_does_not_stop_an_act():
+    # A cookie banner or chat window that is not modal: the form still takes text.
+    *_, elements = form()
+    a, _calls, act = agent(elements)
+    banner = {**el("button", "Accept", 700, 700), "dialog": "We use cookies"}
+
+    def run(lines):
+        if banner not in elements:
+            elements.append(banner)
+        a.resolver._note(list(elements))
+        return [f"{lines[0]} (ok)"]
+
+    act.side_effect = run
+    out = asyncio.run(a.tool_act(LINES))
+    assert out["ok"] is True and len(sent(act)) == 4
