@@ -49,6 +49,14 @@ def usage_from(meta: dict[str, Any]) -> Usage:
     return u
 
 
+# Every turn bills the whole context. Old screen lists are most of it and say
+# nothing about the screen now: left to the service's default (most of its
+# window) nine short requests grew a turn from 6,000 to 57,000 tokens. The
+# prompt and tools are about 5,000 and always kept; a list is about 2,000.
+CONTEXT_TRIGGER = 24_000
+CONTEXT_KEPT = 12_000
+
+
 class GeminiLiveBackend:
     max_fps = 1.0
     # Gemini Live accepts at most 1 frame per second (docs/providers-gemini.md);
@@ -86,6 +94,8 @@ class GeminiLiveBackend:
             thinking_level=thinking_level,
             media_resolution=media_resolution,
             max_reconnects=1_000_000,
+            compression_trigger_tokens=CONTEXT_TRIGGER,
+            compression_target_tokens=CONTEXT_KEPT,
         )
         self.session: GeminiLiveSession | None = None
         self._reconnect_context: Callable[[], str] | None = None

@@ -143,3 +143,11 @@ def test_the_frame_resolution_comes_from_config(monkeypatch):
     monkeypatch.setenv("FREEFALL_LIVE_MEDIA_RESOLUTION", "ultra")
     with pytest.raises(ConfigError, match="live_media_resolution"):
         load_config(overrides={})
+
+
+def test_gemini_live_keeps_a_short_context_so_turns_stay_cheap():
+    from freefall.live.gemini import GeminiLiveBackend
+
+    cfg = GeminiLiveBackend("gemini-live-1", api_key="k").config
+    assert cfg.enable_context_compression
+    assert 10_000 <= cfg.compression_target_tokens < cfg.compression_trigger_tokens <= 32_000
