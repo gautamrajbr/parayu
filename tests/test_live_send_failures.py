@@ -118,7 +118,7 @@ def test_audio_sends_that_keep_failing_end_live_with_an_error(monkeypatch):
 
         agent.backend.send_audio = down
         async with asyncio.timeout(3):
-            while s.live is not None:
+            while s.live is not None or states[-1]["on"]:  # told a moment later
                 agent.feed_audio(loud())
                 await asyncio.sleep(0.02)
         assert states[-1]["on"] is False and states[-1]["error"]
@@ -139,7 +139,7 @@ def test_frame_sends_that_keep_failing_end_live_with_an_error(monkeypatch):
         agent.backend.send_frame = down
         s.ring.push(Frame(jpeg("red"), 1280, 831, s.clock.now() + 1, seq=2))
         async with asyncio.timeout(4):
-            while s.live is not None:
+            while s.live is not None or states[-1]["on"]:  # told a moment later
                 await asyncio.sleep(0.02)
         assert states[-1]["on"] is False and states[-1]["error"]
         assert any("frame sends failed" in e for e in agent.metrics.errors)

@@ -143,7 +143,10 @@ def test_resolver_retries_when_a_changed_frame_arrives(monkeypatch):
         await real_sleep(0.01)
         assert query.await_count == 1
         ring.push(Frame(screen(2), 64, 40, 0.2))  # the screen changed: look again now
-        await real_sleep(0.01)
+        for _ in range(50):  # well under the 30 s poll; a 10 ms sleep can end at once on Windows
+            if query.await_count == 2:
+                break
+            await real_sleep(0.01)
         assert query.await_count == 2
         ring.push(Frame(screen(3), 64, 40, 0.3))
         found = await asyncio.wait_for(lookup, 1)

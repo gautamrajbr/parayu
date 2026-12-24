@@ -74,8 +74,10 @@ async def drive(
             await asyncio.sleep(0.05)
             await send(ws, "input.text.append", text=task)
 
-            async def report(line, cmd_id):
-                await asyncio.sleep(delay(line) if delay else 0.1)  # a moment after the line ran
+            async def report(line, cmd_id, nth):
+                # A moment after the line ran, in the order the lines ran: timers due
+                # in one tick of the Windows clock (15.6 ms) may fire in any order.
+                await asyncio.sleep(delay(line) if delay else 0.1 + 0.02 * nth)
                 focus = focus_after(line)
                 await send(ws, "client.state", **state(focus, app_after, after=cmd_id))
 
@@ -90,7 +92,7 @@ async def drive(
                             await send(
                                 ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)]
                             )
-                            reports.append(asyncio.ensure_future(report(c["line"], c["cmd_id"])))
+                            reports.append(asyncio.ensure_future(report(c["line"], c["cmd_id"], len(reports))))
                     elif kind == "confirm.request":
                         asked.append((len(ran), data["summary"]))
                         await send(ws, "confirm.reply", confirm_id=data["confirm_id"], approved=False)

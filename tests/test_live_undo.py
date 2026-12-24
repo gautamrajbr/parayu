@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from contextlib import contextmanager
 
 from freefall.capture.ring import FrameRing
@@ -10,6 +11,8 @@ from freefall.clock import SessionClock
 from freefall.config import Config
 from freefall.live.agent import LiveAgent
 from freefall.live.fake import FakeLiveBackend
+
+PC = str(Path(__file__).resolve().parents[1] / "pc")  # the worker's package
 
 
 class _StubSession:
@@ -157,7 +160,8 @@ def test_acted_count_is_optional_on_agents_built_without_init():
     asyncio.run(go())
 
 
-def test_worker_op_reports_what_happened():
+def test_worker_op_reports_what_happened(monkeypatch):
+    monkeypatch.syspath_prepend(PC)
     from types import SimpleNamespace
 
     from freefall_pc.features import live
@@ -187,7 +191,8 @@ def test_worker_op_reports_what_happened():
     assert failed == ("live_undo", "Undo did not run.", {"ok": False, "remaining": 0})
 
 
-def test_worker_syncs_undo_count_when_acted_count_changes():
+def test_worker_syncs_undo_count_when_acted_count_changes(monkeypatch):
+    monkeypatch.syspath_prepend(PC)
     from types import SimpleNamespace
 
     from freefall_pc.features import live
