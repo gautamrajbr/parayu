@@ -954,9 +954,15 @@ class Brain:
         if line not in self.feedback:
             self.feedback.append(line)
 
+    def gate_table(self):
+        """The newest element table, when the model was shown none; None here."""
+        return None
+
     def _hit(self, x: int, y: int) -> dict | None:
-        """The smallest element of this turn's table under a point, or None."""
-        table = self.table
+        """The smallest element of this turn's table under a point, or None.
+        A session that shows the model no table (the whole desktop) can still
+        have one for the gate (`gate_table`)."""
+        table = self.table if self.table is not None else self.gate_table()
         if table is None:
             return None
         hits = [

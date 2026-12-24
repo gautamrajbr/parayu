@@ -601,6 +601,15 @@ class SessionBrain(Brain):
         s.focus_moved_t = self._focus_moved_t
         s.focus_moved_serial = s.serial
 
+    def gate_table(self):
+        """On the whole desktop the brain has no table of its own (element
+        commands need one app), but the client still pushes what is in the
+        window in front. Without it the gate read `click 90 356` where the
+        button says Send, and it ran without asking."""
+        s = self.executor.s
+        frame, table = s.ring.newest(), None if s.local else s.elements.latest
+        return table if table is not None and frame is not None and table.fits(frame.width, frame.height) else None
+
     def client_focus(self):
         """The focused element of the target app (the frontmost app without
         one) from the client's last client.state `ax_focus`: {role, title,
@@ -896,6 +905,9 @@ class SessionBrain(Brain):
                         # client pushed, not the one the batch started with.
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                    elif self.gate_table() is not None:
+                        newest = self.ring.newest() or frame
+                        await self.executor.s.elements.wait_for(newest.seq, frame.width, frame.height)
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra

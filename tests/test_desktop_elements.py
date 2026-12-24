@@ -108,6 +108,36 @@ def test_the_planner_gets_no_table_on_the_whole_desktop():
     assert s.brain().elements is s.elements
 
 
+@pytest.mark.parametrize("name", ["Send message", "Delete draft", "Pay now"])
+def test_a_click_on_send_asks_on_the_whole_desktop_too(name):
+    # The gate had no table there, so it judged "click 340 312" and let it run.
+    async def run():
+        s, ws = desktop_session()
+        s.mode, s.validate_mode = "drive", lambda mode: None
+        await push(s, table(el(1, "button", name, 300, 300, 80, 24), START))
+        act = asyncio.create_task(s.live_act(["click 340 312"]))
+        asked = []
+
+        async def answer(kind, **data):
+            if kind == "confirm.request":
+                asked.append(data["summary"])
+                asyncio.get_running_loop().call_soon(s.resolve, data["confirm_id"], False)
+
+        emit = s.emit
+
+        async def tapped(kind, **data):
+            await emit(kind, **data)
+            await answer(kind, **data)
+
+        s.emit = tapped
+        async with asyncio.timeout(10):
+            out = await act
+        assert len(asked) == 1 and name in asked[0], (asked, out)
+        assert "denied" in out[0]
+
+    asyncio.run(run())
+
+
 class Grounder:
     name = "fake-grounder"
 
