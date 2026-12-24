@@ -91,6 +91,13 @@ pub const STATE_LAG: Duration = Duration::from_millis(1200);
 /// whole [`STATE_LAG`].
 pub const STATE_SETTLE: Duration = Duration::from_millis(250);
 pub const SETTLE_GAP: Duration = Duration::from_millis(90);
+/// After a click the focus is compared with what it was right before it. Once
+/// it reads as another element, twice, this far apart, the click has done its
+/// work and the report leaves at once: a sentence typed into the next field
+/// of a form waited half a second for nothing.
+pub const MOVED_GAP: Duration = Duration::from_millis(40);
+/// How often the focus is looked at while a report is owed for a command.
+const SETTLE_TICK: Duration = Duration::from_millis(20);
 /// `ax_focus.id` is at most this many characters.
 const FOCUS_ID_LIMIT: usize = 200;
 /// The pointer is compared this coarsely, to keep traffic low (as on macOS).
@@ -261,6 +268,8 @@ pub struct Client<T: Transport> {
     settling: Option<(FrontFocus, Instant)>,
     /// The command whose report went out early: nothing more to wait for.
     settled_for: Option<String>,
+    /// The focus right before the last command, when that was a click.
+    before_click: Option<FrontFocus>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     /// Local hints for the terminal. Drained after each pump.
@@ -339,6 +348,7 @@ impl<T: Transport> Client<T> {
             state_settle: STATE_SETTLE,
             settling: None,
             settled_for: None,
+            before_click: None,
             log: Vec::new(),
             ink_hints: Vec::new(),
             said: Vec::new(),
@@ -1075,7 +1085,13 @@ impl<T: Transport> Client<T> {
     /// that is over. Returns early when a `wait` ends before `timeout`.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
-        let next = self.wake.into_iter().chain(self.pace_wake.as_ref().map(|(_, t)| *t)).min();
+        let owed = self
+            .last_ran
+            .as_ref()
+            .filter(|(id, at)| self.settled_for.as_ref() != Some(id) && at.elapsed() < self.state_lag)
+            .map(|_| Instant::now() + SETTLE_TICK);
+        let pace = self.pace_wake.as_ref().map(|(_, t)| *t);
+        let next = self.wake.into_iter().chain(pace).chain(owed).min();
         let timeout = next.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
@@ -1238,7 +1254,12 @@ impl<T: Transport> Client<T> {
                 }
                 self.pace_wake = None;
             }
+            let before = match lines::parse(&c.line) {
+                Ok(Line::Click { .. } | Line::Double { .. }) if !self.stopped => Some(self.read_front()),
+                _ => None,
+            };
             let result = self.execute(&c);
+            self.before_click = before;
             if self.queue.is_empty() {
                 break; // A takeover during preflight already NACKed this command.
             }
@@ -1762,7 +1783,8 @@ impl<T: Transport> Client<T> {
         let waiting = ran
             .as_ref()
             .is_some_and(|(id, waited)| *waited < self.state_lag && self.settled_for.as_ref() != Some(id));
-        if waiting && ran.as_ref().is_some_and(|(_, waited)| *waited < self.state_settle.min(self.state_lag)) {
+        let early = waiting && ran.as_ref().is_some_and(|(_, waited)| *waited < self.state_settle.min(self.state_lag));
+        if early && self.before_click.is_none() {
             self.settling = None;
             return Ok(());
         }
@@ -1770,18 +1792,16 @@ impl<T: Transport> Client<T> {
             return Ok(());
         };
         let after_cmd = ran.map(|(id, _)| id);
-        let front = match self.binding() {
-            Some(target) => FrontFocus {
-                app: None,
-                focus: self.b.ax.focus(target),
-            },
-            None if self.desktop_elements() && self.cfg.mode != Mode::Background => self.b.ax.front_focus(),
-            None => FrontFocus::default(),
-        };
+        let front = self.read_front();
+        let moved = front.focus.is_some() && self.before_click.as_ref().is_some_and(|before| *before != front);
+        if early && !moved {
+            self.settling = None;
+            return Ok(());
+        }
         if waiting {
             match &self.settling {
                 Some((seen, since)) if *seen == front => {
-                    if since.elapsed() < SETTLE_GAP {
+                    if since.elapsed() < if moved { MOVED_GAP } else { SETTLE_GAP } {
                         return Ok(());
                     }
                 }
@@ -1819,6 +1839,18 @@ impl<T: Transport> Client<T> {
         self.last_state = Some(coarse);
         self.reported_after = after_cmd;
         self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// The app in front and its focused element, as a report names them.
+    fn read_front(&mut self) -> FrontFocus {
+        match self.binding() {
+            Some(target) => FrontFocus {
+                app: None,
+                focus: self.b.ax.focus(target),
+            },
+            None if self.desktop_elements() && self.cfg.mode != Mode::Background => self.b.ax.front_focus(),
+            None => FrontFocus::default(),
+        }
     }
 
     /// The CLI prints these once at exit, after releasing input.

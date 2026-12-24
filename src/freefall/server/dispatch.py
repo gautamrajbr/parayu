@@ -470,7 +470,9 @@ MAX_RECOVERIES = 2  # refusals in a row before the task stops
 # at 1.2 s whatever it reads. The brain starts counting a little later, when
 # the result reaches it, so it asks for less: the same value on both sides let
 # a report arrive just under the bar, be ignored, and never come again.
-FOCUS_REPORT_LAG_S = 0.2
+# After a click that moved the focus the report leaves about 0.08 s after the
+# line ran (MOVED_GAP there), so the bar is below that.
+FOCUS_REPORT_LAG_S = 0.05
 # How long a Space, Return or spaced text whose focus is unknown waits for the
 # client's next focus report before it asks (Brain._with_fresh_focus).
 FOCUS_WAIT_S = 3.0

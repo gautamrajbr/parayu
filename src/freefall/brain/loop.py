@@ -1036,7 +1036,7 @@ class Brain:
         while (focus := self.client_focus()) is None:
             if time.monotonic() >= deadline or self._stopping() or self.focus_reported():
                 return v
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.02)
         held = plan["held"] if plan else frozenset(self.gate.held)
         context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
         app = await self.fresh_front_bundle()

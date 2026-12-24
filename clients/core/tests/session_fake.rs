@@ -1318,6 +1318,36 @@ fn focus_is_reported_only_some_time_after_the_last_command_and_names_it() {
 }
 
 #[test]
+fn the_report_after_a_click_leaves_at_once_when_the_click_moved_the_focus() {
+    let (mut c, mut brain, h) = session(Mode::DryRun, true);
+    c.state_lag = Duration::from_secs(30);
+    c.state_settle = Duration::from_secs(20);
+    *h.pointer.borrow_mut() = Some(Point { x: 1.0, y: 2.0 });
+    *h.focus.borrow_mut() = focus("field", "Name", "");
+    command(&mut brain, &mut c, json!([{"cmd_id": "c_3", "line": "click 10 10"}]));
+    c.pump(TICK).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    c.pump(TICK).unwrap();
+    assert!(brain.idle(), "the focus is where it was: the whole settle time");
+    *h.focus.borrow_mut() = focus("field", "Company", "");
+    c.pump(TICK).unwrap();
+    assert!(brain.idle(), "one read is not settled");
+    std::thread::sleep(Duration::from_millis(60));
+    c.pump(TICK).unwrap();
+    assert_eq!(
+        brain.expect("client.state")["ax_focus"],
+        json!({"role": "field", "title": "Company", "after_cmd": "c_3"})
+    );
+    // A key is no click: nothing says where the focus was, so it waits.
+    command(&mut brain, &mut c, json!([{"cmd_id": "c_4", "line": "press tab"}]));
+    *h.focus.borrow_mut() = focus("button", "Send", "");
+    c.pump(TICK).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
+    c.pump(TICK).unwrap();
+    assert!(brain.idle());
+}
+
+#[test]
 fn the_report_after_a_command_leaves_early_once_the_focus_has_settled() {
     // The brain holds a typed sentence or a Return until this report, so it
     // does not sit out the whole lag when the focus stopped moving.
