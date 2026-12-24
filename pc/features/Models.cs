@@ -31,7 +31,7 @@ partial class Desktop {
 
     // Suggestions are not a guarantee of access. Review against the service list at release.
     static readonly Dictionary<int,string[]> Suggestions=new Dictionary<int,string[]>{
-        {1,new[]{"gpt-4.1-mini"}},
+        {1,new[]{"gpt-4.1-mini","gpt-6.1-terra"}},
         {2,new[]{"claude-sonnet-5-5","claude-opus-5-5","claude-haiku-5-5","claude-fable-5-2"}},
         {3,new[]{GeminiDefault,UsageMeter.LiteModel}},
         {8,new[]{"deepseek-flash"}},
@@ -215,6 +215,9 @@ partial class Desktop {
         if(Names.Length!=Vendors.Length || Models.Length!=Vendors.Length || VendorHosts.Length!=Vendors.Length || CatalogVendors.Length!=Vendors.Length)
             throw new Exception("Model service tables differ in length");
         Edit();
+        Vendor.SelectedIndex=1;
+        if(pickRow.Visibility!=Visibility.Visible || Array.IndexOf(Suggestions[1],"gpt-6.1-terra")<0)
+            throw new Exception("OpenAI model picker is missing gpt-6.1-terra");
         Vendor.SelectedIndex=3;
         if(new Profile().Models[3]!=GeminiDefault || Suggestions[3][0]!=GeminiDefault)
             throw new Exception("Gemini defaults disagree");

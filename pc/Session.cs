@@ -139,7 +139,7 @@ partial class Desktop {
         if(mcpTaskId==0){
             var never=Ui.Secondary("Never ask me again","Allow this step and never ask me again",NeverAskAgain);
             never.HorizontalAlignment=HorizontalAlignment.Right;never.Margin=Theme.NoteGap;
-            never.ToolTip="Sends, deletes, payments and passwords then run without a question. Settings, Never ask me, turns it off.";
+            never.ToolTip="Sends, deletes, payments and passwords then run without a question. You can turn this off again in Settings.";
             stack.Children.Add(never);
         }
         w.Content=stack;
