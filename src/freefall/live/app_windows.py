@@ -335,8 +335,17 @@ class Win32:
         return name
 
     def raise_window(self, h: int) -> None:
+        from ..act.windows import _mouse_input
+
         if self.minimized(h):
             self.user.ShowWindowAsync(h, 9)
+        if self.user.SetForegroundWindow(h) and self.foreground() == h:
+            return
+        # Keys sent to a Store app (Calculator) lock the front to it: 3 of 3
+        # calls failed after typing there. A mouse event that moves nothing,
+        # from this process, lifts that; it is tagged as the app's own.
+        still = _mouse_input(0)
+        self.user.SendInput(1, self.c.byref(still), self.c.sizeof(still))
         if self.user.SetForegroundWindow(h) and self.foreground() == h:
             return
         # Windows lets only the thread in front hand the front on: join it for the call.

@@ -3,6 +3,7 @@ of starting it again, closes a tab the person asked to close without a second
 question, and is told when it says "done" without acting."""
 
 import asyncio
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -306,3 +307,36 @@ def test_done_without_a_tool_call_is_nudged():
 def test_the_prompt_says_how():
     p = live_prompt("windows")
     assert "press volumedown" in p and "already open comes to the front" in p
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Win32 calls")
+def test_a_window_comes_forward_after_typing_in_a_store_app():
+    """Windows locks the front to the app that got the last keys, until this
+    process sends input of its own: an event that moves nothing, and carries
+    the tag that tells it from the person's hand."""
+    from freefall.act.windows import OUR_TAG
+    from freefall.live.app_windows import Win32
+
+    class User:
+        front, sent = 1, []
+
+        def IsIconic(self, h):
+            return 0
+
+        def GetForegroundWindow(self):
+            return self.front
+
+        def SetForegroundWindow(self, h):
+            if self.sent:
+                self.front = h
+            return bool(self.sent)
+
+        def SendInput(self, n, at, size):
+            mi = at._obj.u.mi if hasattr(at._obj, "u") else at._obj.mi
+            self.sent.append((n, mi.dx, mi.dy, mi.dwFlags, mi.dwExtraInfo))
+            return n
+
+    api = Win32()
+    api.user = User()
+    api.raise_window(7)
+    assert api.user.front == 7 and api.user.sent == [(1, 0, 0, 0, OUR_TAG)]
