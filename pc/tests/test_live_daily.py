@@ -56,3 +56,26 @@ def test_a_run_is_compared_with_the_one_before(tmp_path):
         old.rename(tmp_path / "2000-01-01.json")
     text = daily.save([row("a", False), row("b", True)], tmp_path)
     assert "worse than last time: a" in text and "better: b" in text
+
+
+@pytest.fixture
+def real():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    try:
+        import live_daily_real
+    finally:
+        sys.path.pop(0)
+    return live_daily_real
+
+
+@pytest.mark.parametrize("line", ["click 5 5", 'type "x"', "press enter", "press ctrl+s", "press alt+tab", "drag 1 1 2 2",
+                                  "scroll 5 5 0 3", 'open "Notepad"', 'open "https://example.com"', "press win+e"])
+def test_the_real_model_cannot_act_in_a_window_of_the_users(real, line):
+    assert not real.allowed(line, "my codes.txt - Notepad")
+
+
+def test_the_real_model_can_do_its_jobs(real):
+    assert real.allowed("click 5 5", "JM Daily - Google Chrome") and real.allowed("press enter", "Save As")
+    assert real.allowed('open "Calculator"', "Inbox - Mail") and real.allowed("press win+r", "")
+    # Nothing but what the jobs need is opened, from its own window either.
+    assert not real.allowed('open "Notepad"', "JM Daily - Google Chrome")

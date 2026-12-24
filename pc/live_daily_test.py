@@ -62,7 +62,7 @@ $("go").onclick = function () { say("pressed"); };
 $("save").onclick = function () {
   say(["saved", $("name").value, $("email").value, $("country").value, $("news").checked].join("|")); };
 $("ship").oninput = function () { say("ship " + $("ship").value); };
-$("note").oninput = function () { say("note " + $("note").value.length); };
+$("note").oninput = function () { say("note " + $("note").value.length + " " + $("note").value); };
 $("wipe").onclick = function () { say(confirm("Delete the draft?") ? "deleted" : "kept"); };
 $("send").onclick = function () { say(["card", $("holder").value, $("city").value].join("|")); };
 $("holder").onchange = $("holder").oninput = function () {
