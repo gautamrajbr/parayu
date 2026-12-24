@@ -155,7 +155,17 @@ ACT_NOT_SHOWN = (
     "screen during the act (see screen_changes): it was probably in the way. Deal with it first, then send "
     "the not_shown steps again; do not send the steps that did land, and do not tell the user it is done yet."
 )
+# A dialog that came up while the act was running and lies over what the next
+# line is for (_in_the_way): the act stops before that line.
+ACT_IN_THE_WAY = (
+    "a dialog came up in the way: this line and the ones after it did not run (done holds the ones that did). "
+    "Read the dialog in screen_list. If it only reports something, close it, then send the lines that did not "
+    "run; if it asks to delete, pay, send or lose anything, ask the user first"
+)
 _TYPED = re.compile(r'^\s*type\s+"(.*)"\s*$', re.I | re.S)
+# Keys that work inside the field; any other may open a dialog on purpose.
+_FIELD_KEYS = re.compile(r"^\s*press\s+(ctrl\+a|backspace|delete|home|end|left|right)\s*$", re.I)
+_PRESS_LINE = re.compile(r"^\s*press\b", re.I)
 _SUBMITS = re.compile(r"^\s*press\s+(enter|return)\b", re.I)
 # A repeated act that ended on `wait change`: the wait did not run either.
 ACT_REPEATED_WATCH = " The wait did not run either: to keep watching, call act with the one line wait change 30."
@@ -3226,6 +3236,10 @@ class LiveAgent:
                 focused: dict | None = None
                 shown_before = await self._field_values() if any(_TEXT_LINE.match(k) for k in key) else {}
                 last_click_target: tuple[str, str] | None = None
+                # Dialogs that were up before the act are part of its plan;
+                # `into` is the place of the field the next text or key is for.
+                dialogs = self._dialogs()
+                into: tuple[int, int] | None = None
                 for i, line in enumerate(batch):
                     if waits[i] is not None:
                         # Never sent to the client: the act waits here until
@@ -3254,6 +3268,14 @@ class LiveAgent:
                         if err:
                             return {"ok": False, "done": done, "error": err}
                         click_m = _CLICK_LINE.match(resolved)
+                        place = tuple(int(v) for v in resolved.split()[1:3]) if click_m else into
+                        if (
+                            ran
+                            and place is not None
+                            and (click_m or _TEXT_LINE.match(resolved) or _PRESS_LINE.match(resolved))
+                            and self._in_the_way(place, dialogs)
+                        ):
+                            return await self._stopped_by_dialog(done, ran)
                         cur_target = (click_m.group(1), _target_name(self._resolved_targets)) if click_m else None
                         prev_target = getattr(self, "_last_click_target", None)
                         same_name = (
@@ -3328,10 +3350,13 @@ class LiveAgent:
                         found = self._resolved_targets[0] if len(self._resolved_targets) == 1 else None
                         rn = role_and_name(found.label) if found is not None else None
                         focused = {"field": rn, "click": line.strip(), "resolved": resolved} if rn else None
+                        into = place if rn and rn[0] == "field" else None
                     elif focused is not None and (m_typed := _TYPED.match(line)) and not act_failed(status):
                         typed.append({**focused, "line": line.strip(), "text": m_typed.group(1)})
                     elif typed and _SUBMITS.match(line):
                         typed[-1]["submitted"] = True  # the field may be empty again by now
+                    if _PRESS_LINE.match(resolved) and not _FIELD_KEYS.match(resolved):
+                        into = None
                     self.last_act_t = self.s.clock.now()
                     if act_failed(status):
                         if act_denied(status):
@@ -3714,6 +3739,41 @@ class LiveAgent:
                 value = c.get("value")
                 out.setdefault((element_role(c), element_name(c)), value if isinstance(value, str) else "")
         return out
+
+    def _dialogs(self) -> dict[tuple, tuple[int, int, int, int]]:
+        """What sits in an open dialog now (the client marks it `layer`),
+        with its place, from what is known: the client is not asked."""
+        r = getattr(self, "resolver", None)
+        elements = r.known(fresh_s=1.0) if r is not None else None
+        return {
+            (element_role(c), element_name(c)): rect
+            for c in elements or []
+            if isinstance(c, dict) and c.get("layer") == "dialog" and not c.get("side") and (rect := rect_of(c))
+        }
+
+    def _in_the_way(self, place: tuple[int, int], before: dict) -> bool:
+        """Did a dialog come up since `before` that `place` is not in? The app
+        takes nothing outside it, and keys go to the dialog: a Return meant
+        for a form would press its default button."""
+        now = self._dialogs()
+        new = [rect for k, rect in now.items() if k not in before]
+        if not new:
+            return False
+        left, top = min(r[0] for r in new), min(r[1] for r in new)
+        right, bottom = max(r[0] + r[2] for r in new), max(r[1] + r[3] for r in new)
+        return not (left <= place[0] < right and top <= place[1] < bottom)
+
+    async def _stopped_by_dialog(self, done: list[str], ran: list[str]) -> dict:
+        """The result of an act a dialog stopped, with the screen as it is."""
+        self._count_undoable(ran)
+        result: dict[str, Any] = {"ok": False, "done": done, "error": ACT_IN_THE_WAY}
+        try:
+            await self.refresh_list(force=True)
+        except Exception as exc:
+            self.metrics.errors.append(f"screen list after act: {exc}"[:200])
+        if self.resolver.screen.last_text:
+            result["screen_list"] = self.resolver.screen.last_text
+        return result
 
     async def _not_shown(self, typed: list[dict], before: dict[tuple[str, str], str]) -> list[dict]:
         """The typed texts that did not land: the field holds what it held

@@ -10,7 +10,7 @@ Both signs are needed. Many apps do not say what a field holds, and a wrong
 
 import asyncio
 
-from freefall.live.agent import ACT_DONE, ACT_NOT_SHOWN
+from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, ACT_NOT_SHOWN
 from test_live_wait_for import agent, el, sent
 
 RETRY = el("button", "Retry", 380, 350)
@@ -103,3 +103,64 @@ def test_text_sent_with_enter_is_not_checked():
     out = asyncio.run(a.tool_act(['click @"Name"', 'type "hello"', "press enter"]))
     assert out["note"] == ACT_DONE and "not_shown" not in out
     assert sent(act) == ["click 80 72", 'type "hello"', "press enter"]
+
+
+def popup(a, elements, *, after):
+    """An app where a dialog comes up after line `after`; a click on its OK
+    closes it. Returns what runs each line. The client tells of each change."""
+    ok = {**el("button", "OK", 380, 350), "layer": "dialog"}
+    n = {"n": 0}
+
+    def run(lines):
+        n["n"] += 1
+        if n["n"] == after:
+            elements.insert(0, ok)
+        elif ok in elements and lines[0].startswith("click 420"):
+            elements.remove(ok)
+        a.resolver._note(list(elements))
+        return [f"{lines[0]} (ok)"]
+
+    return run
+
+
+def test_an_act_stops_when_a_dialog_comes_up_over_what_the_next_line_is_for():
+    *_, elements = form()
+    a, _calls, act = agent(elements)
+    act.side_effect = popup(a, elements, after=2)
+
+    async def run():
+        first = await a.tool_act(LINES)
+        await a.tool_act(['click @"OK"'])
+        return first, await a.tool_act(LINES[2:])
+
+    first, again = asyncio.run(run())
+    assert first["ok"] is False and first["error"] == ACT_IN_THE_WAY and len(first["done"]) == 2
+    assert 'button "OK"' in first["screen_list"]
+    assert again["ok"] is True and "repeated" not in again
+    assert sent(act)[:3] == ["click 80 72", 'type "Priya Nair"', "click 420 362"]
+
+
+def test_enter_meant_for_a_form_never_answers_a_dialog_that_came_up():
+    *_, elements = form()
+    a, _calls, act = agent(elements)
+    act.side_effect = popup(a, elements, after=2)
+    out = asyncio.run(a.tool_act(['click @"Name"', 'type "Priya"', "press enter"]))
+    assert out["error"] == ACT_IN_THE_WAY and sent(act) == ["click 80 72", 'type "Priya"']
+
+
+def test_a_dialog_the_act_opened_itself_is_worked_in():
+    # Save opens the dialog and its OK is clicked; a key may open one too.
+    for lines in (['click @"Save"', 'click @"OK"'], ['click @"Name"', "press ctrl+s", 'type "a.txt"', "press enter"]):
+        *_, elements = form()
+        a, _calls, act = agent(elements)
+        act.side_effect = popup(a, elements, after=len(lines) // 2)
+        out = asyncio.run(a.tool_act(lines))
+        assert out["ok"] is True and len(sent(act)) == len(lines), out
+
+
+def test_a_dialog_already_up_does_not_stop_an_act():
+    *_, elements = form()
+    elements.insert(0, {**el("button", "OK", 380, 350), "layer": "dialog"})
+    a, _calls, act = agent(elements)
+    out = asyncio.run(a.tool_act(LINES))
+    assert out["ok"] is True and len(sent(act)) == 4
