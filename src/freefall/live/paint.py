@@ -112,10 +112,16 @@ def winner(board: dict[int, str]) -> str | None:
     )
 
 
-def to_move(board: dict[int, str]) -> str:
-    """X starts, so X moves when both have the same number of marks."""
+def starter(board: dict[int, str]) -> str:
+    """Who made the first mark, on a board kept in the order it was played."""
+    return next(iter(board.values()), "X")
+
+
+def to_move(board: dict[int, str], first: str = "X") -> str:
+    """`first` started, so it moves when both have the same number of marks."""
     marks = list(board.values())
-    return "X" if marks.count("X") <= marks.count("O") else "O"
+    other = "O" if first == "X" else "X"
+    return first if marks.count(first) <= marks.count(other) else other
 
 
 def best(board: dict[int, str], me: str) -> int | None:
@@ -160,7 +166,7 @@ def strokes(
             if m[3] == "best":
                 if m[1]:
                     raise ValueError(f"which cell? {USAGE}")
-                if board and winner(board) is None and to_move(board) != m[2].upper():
+                if board and winner(board) is None and to_move(board, starter(board)) != m[2].upper():
                     raise ValueError(f"it is the user's turn. Board: {board_text(board)}")
                 if (n := best(board, m[2].upper())) is None:
                     continue  # the move before it ended the game

@@ -2442,7 +2442,8 @@ class LiveAgent:
                 still, since = look, now
             elif now - since >= GAME_STILL_S and game.take(new):
                 still = None
-                if paint.winner(game.board) is None and len(game.board) < 9 and paint.to_move(game.board) == game.me:
+                turn = paint.to_move(game.board, paint.starter(game.board))
+                if paint.winner(game.board) is None and len(game.board) < 9 and turn == game.me:
                     await self.tool_paint([f"{game.me.lower()} best"])
 
     async def _note_if_silent(self, utterance: int) -> None:

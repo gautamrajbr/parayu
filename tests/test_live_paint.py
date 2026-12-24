@@ -344,6 +344,32 @@ def test_a_whole_game_against_marks_drawn_by_hand(monkeypatch, order, width, mes
     assert "X has won" not in board_text(board) and any("Game over" in s for s in said)
 
 
+def test_it_answers_a_mark_drawn_by_hand_after_it_started(monkeypatch):
+    pytest.importorskip("numpy")
+    monkeypatch.setattr("freefall.live.agent.GAME_STILL_S", 0.05)
+    a, sheet = table()
+
+    async def run():
+        await a.tool_paint(["grid"])
+        assert (await a.tool_paint(["o 5"]))["ok"]
+        sheet.by_hand(7)
+        for _ in range(80):
+            await asyncio.sleep(0.05)
+            if len(a._ttt.board) > 2:
+                break
+        await asyncio.sleep(0.8)  # one answer, then it waits
+        a._game.cancel()
+
+    asyncio.run(run())
+    assert a._ttt.board[7] == "X" and sorted(a._ttt.board.values()) == ["O", "O", "X"]
+
+
+def test_o_best_is_allowed_when_o_started():
+    assert list(strokes(["o best"], CANVAS, {5: "O", 7: "X"})[1].values()) == ["O", "X", "O"]
+    with pytest.raises(ValueError, match="user's turn"):
+        strokes(["o best"], CANVAS, {5: "O"})
+
+
 def test_a_dot_a_pointer_or_one_stray_line_is_no_mark():
     pytest.importorskip("numpy")
     a, sheet = table(messy=True)
