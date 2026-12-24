@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 from freefall.capture.ring import FrameRing
-from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, LiveAgent
+from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, LiveAgent, act_failed
 from freefall.live.resolve import Resolver
 from freefall.types import Frame
 
@@ -177,5 +177,25 @@ def test_return_never_answers_a_question_the_model_was_not_told_of():
         assert "Delete the draft?" in res["screen_list"]
         # Told now: it may answer, by the button or by the key.
         assert (await agent.tool_act(["press enter"]))["ok"] is True and len(sent) == 2
+
+    asyncio.run(run())
+
+
+def test_a_result_names_what_was_clicked_and_a_failed_step_shows_the_screen():
+    # "Move the zebra file": beach was clicked, the result said only
+    # "click 470 199 (ok)", and later steps failed with no word of what was up.
+    files = [{"role": "row", "title": t, "x": 10, "y": y, "w": 200, "h": 20} for t, y in (("beach.txt", 10), ("zebra.txt", 40))]
+    box = [{"role": "button", "title": t, "x": x, "y": 90, "w": 60, "h": 24} for t, x in (("Skip", 10), ("Cancel", 90))]
+
+    async def run():
+        agent, _ = _make_agent([files, box], post_frame_changed=None)
+        await agent.refresh_list()
+        res = await agent.tool_act(["click #1"])
+        assert res["done"][0].endswith('"beach.txt" (ok)') and not act_failed(res["done"][0])
+        await agent.refresh_list(force=True)  # sent beside the turn
+        res = await agent.tool_act(["click #2", "press ctrl+x"])
+        assert res["ok"] is False and 'button "Skip"' in res["screen_list"]
+        # The same screen is not sent twice.
+        assert "screen_list" not in await agent.tool_act(["click #2"])
 
     asyncio.run(run())

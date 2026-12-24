@@ -12,7 +12,7 @@ import asyncio
 
 import pytest
 
-from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, ACT_NOT_SHOWN
+from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, ACT_NOT_SHOWN, ACT_WRONG_CHOICE
 from test_live_wait_for import agent, el, sent
 
 RETRY = el("button", "Retry", 380, 350)
@@ -201,3 +201,20 @@ def test_a_pages_own_dialog_elsewhere_does_not_stop_an_act():
     act.side_effect = run
     out = asyncio.run(a.tool_act(LINES))
     assert out["ok"] is True and len(sent(act)) == 4
+
+
+def test_a_dropdown_that_kept_its_old_choice_is_reported():
+    # "Team" was typed before the list was open; "Free" was saved as done.
+    plan = {**el("combobox", "Plan", 40, 60), "value": "Free"}
+    a, _calls, act = agent([plan, SAVE])
+    out = asyncio.run(a.tool_act(['click @"Plan"', 'type "Team"', "press enter", 'click @"Save"']))
+    assert out["note"] == ACT_WRONG_CHOICE and out["not_chosen"] == ['Plan shows "Free", not "Team"']
+
+    def choose(lines):
+        plan["value"] = "Team"
+        return [f"{lines[0]} (ok)"]
+
+    act.side_effect = choose
+    b, _calls, act = agent([plan, SAVE])
+    act.side_effect = choose
+    assert "not_chosen" not in asyncio.run(b.tool_act(['click @"Plan"', 'type "Team"', "press enter"]))

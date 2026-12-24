@@ -97,6 +97,8 @@ This is Windows, not a Mac. Never write cmd or the Dock, Finder or Spotlight.
 - In a code editor (Antigravity, VS Code, Cursor): ctrl+p opens a file by name, ctrl+shift+p the command palette, ctrl+shift+f searches the project. To run a terminal command, use the editor's own terminal: click in it when it is on screen, else press ctrl+backtick to show it, then type the exact command and press enter. The user approves commands before they run.
 - When a name or word was not heard clearly and the action could close, send, delete or run something, ask in a few words instead of guessing.
 - Shortcuts use ctrl: ctrl+c copy, ctrl+v paste, ctrl+n new, ctrl+s save, ctrl+w close a tab or document, ctrl+a select all, ctrl+z undo, ctrl+f find, ctrl+r reload, ctrl+l address bar, ctrl+tab next tab, ctrl+shift+tab previous tab, ctrl+1 to ctrl+8 that tab, ctrl+9 the last tab, ctrl+shift+t reopen a closed tab, alt+left back, alt+right forward, f11 full screen, win+shift+s screenshot, win+v clipboard history. Prefer a shortcut to clicking when one does the job.
+- In Calculator, type the whole sum in one line, type "12+34=", then read the display in the new list. Click its buttons only when the user asks for that.
+- To move a file or folder: click it, press ctrl+x, open the folder it goes to (double click it), then press ctrl+v. ctrl+c instead of ctrl+x copies it.
 - Volume: press volumedown or press volumeup, one line each, 5 lines for a normal change (one press is 2 percent), press mute to mute or unmute. They work in every app and in full screen. Never use the arrow keys, clicks or the player for volume: in a video left and right skip.
 - To scroll, act with the one line press pagedown (or press pageup); to the end or the top of a page, press end or press home. "Scroll", "scroll it" or "more" means one press pagedown: do it, never ask or talk about it.
 - YouTube with the video in front: k plays or pauses, f full screen, m mutes, shift+n next video, j back 10 seconds, l forward 10 seconds. Skip only when the user asks to skip.
@@ -148,6 +150,10 @@ WAIT_FOR_LINE = (
     "new or changed as soon as the screen changes, to act on by number. When they asked for each or every one, "
     "end every such act with wait change 30 again until they say stop.\n"
 )
+ACT_WRONG_CHOICE = (
+    "The app received these steps, but a dropdown does not show what was typed for it (not_chosen). Choose it again: "
+    "click the dropdown, then click the choice in the new list. Then redo what depended on it, such as saving."
+)
 CHANGES_HEADER = "Changed since the act: + new, ~ reads differently, - gone. The rest of the screen list is as before."
 # Text typed into a listed field that the field does not show after the act,
 # while something new came on screen during it (a dialog in the way).
@@ -169,6 +175,8 @@ _FIELD_KEYS = re.compile(r"^\s*press\s+(ctrl\+a|backspace|delete|home|end|left|r
 _PRESS_LINE = re.compile(r"^\s*press\b", re.I)
 # What must not go into a dialog the model was not told of. Esc and the
 # shortcuts with a modifier answer no question.
+_DROPDOWNS = ("combobox", "popupbutton", "menubutton")
+DROPDOWN_OPEN_S = 0.2
 _BLIND_KEYS = re.compile(r"^\s*(type\b|press\s+(enter|return|space|tab|[a-z0-9])\s*$)", re.I)
 _SUBMITS = re.compile(r"^\s*press\s+(enter|return)\b", re.I)
 # A repeated act that ended on `wait change`: the wait did not run either.
@@ -479,6 +487,16 @@ def _target_name(found: list[Found | None]) -> str:
         return ""
     rn = role_and_name(found[0].label)
     return rn[1].strip() if rn is not None else ""
+
+
+def _with_name(status: str, name: str) -> str:
+    """`click 470 199 "zebra.txt" (ok)`: a line that ran, with what it hit.
+    The outcome stays last (act_failed reads it there)."""
+    if not name or not status.endswith(" (ok)"):
+        return status
+    from ..safety.injection import sanitize_screen_text
+
+    return f"{status[:-5]} {quote(sanitize_screen_text(name)[:80])} (ok)"
 
 
 def same_named_target(a: str, b: str) -> bool:
@@ -3282,7 +3300,7 @@ class LiveAgent:
                             # dialog: "could not find 'City'" named no reason.
                             return await self._stopped_by_dialog(done, ran)
                         if err:
-                            return {"ok": False, "done": done, "error": err}
+                            return await self._with_screen({"ok": False, "done": done, "error": err})
                         click_m = _CLICK_LINE.match(resolved)
                         place = tuple(int(v) for v in resolved.split()[1:3]) if click_m else into
                         if (
@@ -3346,6 +3364,10 @@ class LiveAgent:
                         act_frame = self.s.ring.newest()
                         if act_frame is not None:
                             seq_before = act_frame.seq
+                        if focused is not None and focused["field"][0] in _DROPDOWNS and _TEXT_LINE.match(resolved):
+                            # Its list is still coming up: "Team" typed 20 ms
+                            # after the click was lost, and "Free" was saved.
+                            await asyncio.sleep(DROPDOWN_OPEN_S)
                         switched = await self._switch_to_open(resolved)
                         out = [switched] if switched else await self.s.live_act([resolved])
                         status = out[-1] if out else "no result"
@@ -3359,7 +3381,9 @@ class LiveAgent:
                         self.stale_retries += 1
                         seq = before.seq if before is not None else -1
                         await self.s.ring.wait_for(lambda f, seq=seq: f.seq > seq, STALE_WAIT_S)
-                    done.append(status)
+                    # What was clicked, by name: "click 470 199 (ok)" let the
+                    # model take a click on the wrong row for the right one.
+                    done.append(_with_name(status, cur_target[1] if cur_target is not None else ""))
                     ran.append(resolved)
                     if click_m is not None:
                         ran_names[resolved] = cur_target[1] if cur_target is not None else ""
@@ -3406,6 +3430,7 @@ class LiveAgent:
             ):
                 post_diff, post_changed = await self._seen_after(seq_before, ran)
             not_shown = await self._not_shown(typed, shown_before) if typed and not planned else []
+            wrong = await self._wrong_choices(typed) if typed and not planned else []
             if not_shown:
                 # The model is shown the screen as it is now, whole, with
                 # whatever came up; a frame that did not change sent no list.
@@ -3451,6 +3476,9 @@ class LiveAgent:
         if not_shown:
             result["note"] = ACT_NOT_SHOWN
             result["not_shown"] = [f"{t['click']}, {t['line']}" for t in not_shown]
+        if wrong and not not_shown:
+            result["note"] = ACT_WRONG_CHOICE
+            result["not_chosen"] = [f'{name} shows "{value}", not "{text}"' for name, value, text in wrong]
         if not planned and getattr(self, "_watched_at", -1) == self.user_inputs:
             # The act answered a change the model was told of and does not
             # watch on: the model stopped after the first of "each new button".
@@ -3764,6 +3792,20 @@ class LiveAgent:
         right, bottom = max(r[0] + r[2] for r in new), max(r[1] + r[3] for r in new)
         return not (left <= place[0] < right and top <= place[1] < bottom)
 
+    async def _with_screen(self, result: dict) -> dict:
+        """A failed act's result with the screen as it is now: within a turn
+        the model reads results, not the list sent beside them. Once for each
+        list; the same one again would only cost."""
+        try:
+            await self.refresh_list(force=True)
+        except Exception as exc:
+            self._note_error(f"screen list after act: {exc}")
+        text = self.resolver.screen.last_text if self.resolver is not None else ""
+        if text and text != getattr(self, "_told_list", None):
+            self._told_list = result["screen_list"] = text
+            self._told_dialogs = set(self._dialogs())
+        return result
+
     async def _stopped_by_dialog(self, done: list[str], ran: list[str]) -> dict:
         """The result of an act a dialog stopped, with the screen as it is."""
         self._count_undoable(ran)
@@ -3790,12 +3832,12 @@ class LiveAgent:
         ring, clock = self.s.ring, time.perf_counter
         acted = any(_CLICK_LINE.match(x) or _PRESS_LINE.match(x) for x in ran)
         t0 = clock()
-        until = t0 + self.POST_ACT_WAIT_S
-        still = t0 + (max(self.POST_ACT_STILL_S, self.POST_ACT_WAIT_S) if acted else self.POST_ACT_WAIT_S)
+        # As long for the first frame: a window that is coming up can hold it back.
+        until = t0 + (max(self.POST_ACT_STILL_S, self.POST_ACT_WAIT_S) if acted else self.POST_ACT_WAIT_S)
         before = self.resolver.screen.lines_of(self.resolver.screen.last_text)
         framed = moved = False
         while True:
-            f = await ring.wait_for(lambda f, seq=seq: f.seq > seq, max(0.0, (still if framed else until) - clock()))
+            f = await ring.wait_for(lambda f, seq=seq: f.seq > seq, max(0.0, until - clock()))
             if f is None:
                 break
             framed, seq = True, f.seq
@@ -3855,6 +3897,23 @@ class LiveAgent:
             text = " ".join(t["text"].split()).casefold()
             if text and after[k] == before[k] and text not in " ".join(after[k].split()).casefold():
                 out.append(t)
+        return out
+
+    async def _wrong_choices(self, typed: list[dict]) -> list[tuple[str, str, str]]:
+        """Dropdowns that show another choice than the one typed for them:
+        (name, what it shows, what was typed). Only those the app reads out."""
+        chosen = [t for t in typed if t["field"][0] in _DROPDOWNS]
+        if not chosen or self.resolver is None:
+            return []
+        try:
+            values = await self._field_values(await self.resolver.refresh() or [])
+        except Exception:
+            return []
+        out = []
+        for t in chosen:
+            value, text = " ".join(values.get(t["field"], "").split()), " ".join(t["text"].split())
+            if value and text and text.casefold() not in value.casefold() and value.casefold() not in text.casefold():
+                out.append((t["field"][1], value[:80], text[:80]))
         return out
 
     async def _wait_change(self, w: WaitFor, *, after_lines: bool) -> tuple[str | None, str]:
