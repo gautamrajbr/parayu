@@ -97,7 +97,7 @@ def settings():
 
 
 AMOUNTS = (("Train", "128.40"), ("Lunch", "36.15"), ("Hotel", "91.20"), ("Taxi", "47.05"))
-TOTAL_DONE = "total|302.80"
+TOTAL_DONE = "total|302.8"  # or 302.80
 
 
 def total():

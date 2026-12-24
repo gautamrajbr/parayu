@@ -484,7 +484,7 @@ def apps_backend(report, silence_ms, acts):
             return ok
 
         async def send_tool_result(self, call_id, name, result):
-            report("test_result", json.dumps(result)[:1500], name=name, ok=result.get("ok"))
+            report("test_result", json.dumps(result)[:1500], name=name, ok=result.get("ok"), error=str(result.get("error") or "")[:300])
             await super().send_tool_result(call_id, name, result)
 
     turn = queued_turn(report, acts)

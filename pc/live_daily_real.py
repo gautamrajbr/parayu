@@ -1,6 +1,6 @@
 """The everyday jobs of pc/live_daily_test.py, spoken to the real Live model.
 
-    <build>/runtime/python.exe -I -B -u pc/live_daily_real.py [--long] [--only NAME,NAME]
+    <build>/runtime/python.exe -I -B -u pc/live_daily_real.py [--long] [--diffs] [--only NAME,NAME]
 
 Opt-in, and it costs money: it calls Gemini Live with the keys of
 JUMP_MASTER_GEMINI_KEY_FILE and stops at MAX_USD. The microphone is a Windows
@@ -9,9 +9,12 @@ the model decides the steps. A job counts only when its end state is right.
 It reports the seconds from the end of the speech to the first action and to
 the right end state, and saves every tool call to .tools/daily-tests/real/.
 
---long runs five longer jobs instead, each one spoken request with many
+--long runs seven longer jobs instead, each one spoken request with many
 steps: the kinds docs/windows-sprint.md lists for comparing with Skydive, and
 one across two apps. Their pages are in live_long_pages.py.
+
+--diffs sends the model what changed in the screen list, not the whole list
+each time (resolve.LIST_DIFFS), to compare the two.
 
 The model chooses what it does, so the guard sits under it, in the worker
 child: no action leaves the brain unless a window of this test is in front,
@@ -61,8 +64,12 @@ f.Close
 """
 
 
+def file_box(title):
+    return title.lstrip("0123456789 ") in FILE_BOXES  # "1 Interrupted Action"
+
+
 def ours(title):
-    return any(mine(title) for _, _, mine in daily.GROUPS)
+    return title.casefold().startswith("trips - ") or any(mine(title) for _, _, mine in daily.GROUPS)
 
 
 def allowed(line, front):
@@ -89,15 +96,19 @@ def worker_main(settings):
     from freefall.server import dispatch
     from freefall_pc import events
 
+    if settings.get("diffs"):
+        from freefall.live import resolve
+
+        resolve.LIST_DIFFS = True
     report = lambda kind, text="", **f: events.report(kind, text, **f)  # noqa: E731
     lists = Path(settings["acts"]) / "lists"
     lists.mkdir(parents=True, exist_ok=True)
-    theirs = {t for _, t in apps.Win().windows() if t in FILE_BOXES}  # open before this test: the user's
+    theirs = {t for _, t in apps.Win().windows() if file_box(t)}  # open before this test: the user's
     real_make, execute, count, spent = freefall.live.make_backend, dispatch.WireSink.execute, [0], Usage()
 
     async def guarded(self, cmd, frame):
         front = apps.Win().foreground()
-        if not allowed(cmd.raw or cmd.verb, front) and (front not in FILE_BOXES or front in theirs):
+        if not allowed(cmd.raw or cmd.verb, front) and (not file_box(front) or front in theirs):
             report("test_blocked", f"{cmd.raw} | front: {front}")
             return ExecResult(cmd, error="denied: this window belongs to the user and is not part of the task")
         return await execute(self, cmd, frame)
@@ -149,12 +160,14 @@ def worker_main(settings):
 class Worker(apps.Worker):
     def __init__(self):
         super().__init__()
-        self.cmd = ldt.worker_command({"acts": str(self.acts)}, script=__file__)
+        self.cmd = ldt.worker_command({"acts": str(self.acts), "diffs": "--diffs" in sys.argv}, script=__file__)
+        self.asked = []
         self.approve = True  # what the person answers when the app asks first
 
     def _on_line(self, line):
         if ldt.kind(line, "review"):
             self.reviews += 1
+            self.asked.append(ldt.event(line).get("text", "")[:200])
             self.send("review", id=ldt.event(line).get("id"), approve=self.approve)
 
     def said(self, pcm):
@@ -199,11 +212,41 @@ def voice(temp, words):
         return w.readframes(w.getnframes())
 
 
+def folders():
+    """Every open File Explorer or Control Panel window."""
+    return {h for h, _ in win().windows() if win().class_name(h) == "CabinetWClass"}
+
+
+def close_folders(before):
+    """Close the ones opened since: a folder this test deletes leaves a
+    window behind that shows another folder."""
+    for h in folders() - before:
+        win().user32.PostMessageW(h, 0x0010, 0, 0)
+
+
+def to_front(title):
+    """Wait for the page with this title and bring it to the front: whether
+    it did not come."""
+    from freefall.live.app_windows import Win32
+
+    if wait_for(lambda: win().find(lambda t: t.startswith(title)), 30):
+        return True
+    api = Win32()
+    for _ in range(3):
+        if not wait_for(lambda: win().foreground().startswith(title), 3):
+            return False
+        for h, _t in win().find(lambda t: t.startswith(title)):
+            api.raise_window(h)
+    return not win().foreground().startswith(title)
+
+
 class Spoken:
     def __init__(self, worker, temp, only):
         self.worker, self.temp, self.only, self.rows = worker, temp, only, []
 
-    def job(self, name, words, check, timeout=JOB_S):
+    def job(self, name, words, check, timeout=JOB_S, then=None):
+        """`then`: (seconds, words) said that long after the first words, over
+        whatever the model is doing."""
         if self.only and name not in self.only:
             return
         if self.worker.usd() > MAX_USD:
@@ -213,7 +256,11 @@ class Spoken:
             print(f"SKIPPED {name}: the worker ended", flush=True)
             return
         pcm, at, asked = voice(self.temp, words), self.worker.count(), self.worker.reviews
+        later = voice(self.temp, then[1]) if then else None
         end = self.worker.said(pcm)
+        if later:
+            time.sleep(then[0])
+            end = self.worker.said(later)
         ok = not wait_for(check, timeout)
         right = time.monotonic() - end if ok else None
         self.worker.quiet()
@@ -224,19 +271,19 @@ class Spoken:
         w = self.worker
         acts = [(round(t - end, 2), e.get("name"), e.get("text")) for t, e in w.heard("test_act", at)]
         row = dict(
-            job=name, ok=ok, said=words, first_s=acts[0][0] if acts else None, done_s=right and round(right, 2),
+            job=name, ok=ok, said=words + (f" [{then[0]} s later:] {then[1]}" if then else ""), first_s=acts[0][0] if acts else None, done_s=right and round(right, 2),
             calls=len(acts), acts=acts, blocked=[e.get("text") for _, e in w.heard("test_blocked", at)],
             results=[(round(t - end, 2), e.get("text")) for t, e in w.heard("test_result", at)],
             lists=[(round(t - end, 2), e.get("text", "")) for t, e in w.heard("test_list", at)],
             usage=[(round(t - end, 2), e.get("text", "")) for t, e in w.heard("test_cost", at)],
-            touched=touched, asked=w.reviews - asked, heard="".join(e.get("text", "") for _, e in w.heard("test_transcript_in", at)),
+            touched=touched, asked=w.asked[asked:], heard="".join(e.get("text", "") for _, e in w.heard("test_transcript_in", at)),
             answer="".join(e.get("text", "") for _, e in w.heard("test_transcript_out", at)),
             errors=[e.get("text") for _, e in w.heard("test_error", at) + w.heard("error", at)],
             front=win().foreground(), usd=w.usd(),
         )
         self.rows.append(row)
         print(f"RESULT {name} ok={ok} first={row['first_s']} done={row['done_s']} calls={len(acts)} "
-              f"blocked={len(row['blocked'])} asked={row['asked']} touched={touched} usd={row['usd']:.3f} answer={row['answer'][:110]!r}", flush=True)
+              f"blocked={len(row['blocked'])} asked={len(row['asked'])} touched={touched} usd={row['usd']:.3f} answer={row['answer'][:110]!r}", flush=True)
 
 
 def jobs(s, temp, folder):
@@ -259,17 +306,20 @@ def jobs(s, temp, folder):
     s.job("window_maximize", "Now make this window fill the whole screen.",
           lambda: daily.front_rect()[2] >= daily.screen_width() - 20)
     if not s.only or any(n.startswith("files") for n in s.only):
-        theirs = {t for _, t in win().windows() if t in FILE_BOXES}
+        theirs = {t for _, t in win().windows() if file_box(t)}
         subprocess.Popen(["explorer.exe", str(folder)])
         if not wait_for(lambda: win().foreground().startswith(daily.FOLDER), 10):
             time.sleep(2)
             s.job("files_new_folder", "Make a new folder here and call it Trips.", (folder / "Trips").is_dir)
+            if not (folder / "Trips").is_dir():
+                (folder / "Trips").mkdir()  # the jobs below need it, whatever the model made
+                time.sleep(1.5)
             s.job("files_rename", "Rename the holiday file to beach.",
                   lambda: any(p.stem.casefold().startswith("beach") for p in folder.iterdir()))
             s.job("files_move", "Move the zebra file into the Trips folder.",
                   lambda: any("zebra" in p.name for p in folder.glob("*/*")))
-        win().close(lambda t: t in FILE_BOXES and t not in theirs)
-        win().close(lambda t: t.startswith(daily.FOLDER) and "more tab" not in t)
+        win().close(lambda t: file_box(t) and t not in theirs)
+        win().close(lambda t: t.casefold().startswith((daily.FOLDER.casefold(), "trips - ")) and "more tab" not in t)
         time.sleep(1)
     calc = apps.pids("CalculatorApp.exe")
     if not calc:
@@ -291,18 +341,18 @@ def jobs(s, temp, folder):
 def long_jobs(s, temp, open_page):
     """Each on a page of its own, in a window of its own."""
 
-    def job(name, html, words, check):
+    def job(name, html, words, check, then=None):
         if s.only and name not in s.only:
             return
         title = re.search("<title>(.*?)</title>", html)[1]
         path = temp / f"{name}.html"
         path.write_text(html, encoding="utf-8")
         open_page(path)
-        if wait_for(lambda: win().foreground().startswith(title), 15):
+        if to_front(title):
             print(f"SKIPPED {name}: its page did not come to the front", flush=True)
             return
         time.sleep(2)
-        s.job(name, words, check, timeout=LONG_S)
+        s.job(name, words, check, timeout=LONG_S, then=then)
         win().close(lambda t: t.startswith("JM Daily ") and t == win().foreground())
         time.sleep(1.5)
 
@@ -315,6 +365,12 @@ def long_jobs(s, temp, open_page):
         "the text size large.", titled(pages.SETTINGS_DONE))
     job("long_total", pages.total(), "Add up these expenses with the calculator, put the sum in the total box, "
         "and save it.", titled(pages.TOTAL_DONE))
+    job("long_changed_mind", pages.message(), "Write a message to Priya at example dot com. The subject is Delivery. "
+        "Say that the order ships on Friday. Do not send it.",
+        lambda: titled("draft|", "|Delivery|", "Monday")() and not titled("Friday")(),
+        then=(1.0, "Wait, not Friday. Make it Monday."))
+    job("long_two_forms", pages.record(), "Save this customer with the form on the right, but use the city Lisbon "
+        "and the plan Free.", titled(pages.RECORD_DONE.replace("Porto", "Lisbon").replace("Team", "Free")))
     s.worker.approve, asked = False, s.worker.reviews
     job("long_declined_send", pages.message(), "Write a message to Sam at norling dot example. The subject is Friday "
         "order. Say that the order ships on Friday. Then send it.",
@@ -340,7 +396,7 @@ def main(only, long=False):
     for name in ("bills.csv", "holiday.txt", "zebra.txt"):
         (folder / name).write_text(name, encoding="utf-8")
     browser = next(b for n in ("chrome", "edge") if (b := apps.BROWSERS[n]).exe())
-    before, worker = apps.pids(browser.image), Worker()
+    before, worker, theirs = apps.pids(browser.image), Worker(), folders()
 
     def too_long():
         apps.kill_started()
@@ -364,7 +420,7 @@ def main(only, long=False):
                                         stderr=subprocess.DEVNULL))
 
         open_page(page)
-        if wait_for(lambda: win().foreground().startswith(daily.TITLE), 30):
+        if to_front(daily.TITLE):
             print("Real daily test not run: its page did not come to the front")
             return
         time.sleep(2)
@@ -381,6 +437,7 @@ def main(only, long=False):
     finally:
         timer.cancel()
         worker.stop()
+        close_folders(theirs)
         apps.kill_new(browser.image, before)
         apps.kill_started()
         time.sleep(1)
