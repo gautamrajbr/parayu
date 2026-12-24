@@ -2365,13 +2365,13 @@ class LiveAgent:
                 return problem
             if game is not None and game.before is None:
                 await asyncio.sleep(GAME_SHOWS_S)
-                game.before = await self._crop(self.s.ring.newest(), paint.on_frame(canvas, display, frame))
+                game.before = await self._canvas_crop(self.s.ring.newest(), paint.on_frame(canvas, display, frame))
             if game is not None and (getattr(self, "_game", None) is None or self._game.done()):
                 self._game = asyncio.create_task(self._play_on())
         done = {"ok": True, "note": " ".join(["drawn", *notes])}
         return {**done, "board": paint.board_text(after)} if after or grid else done
 
-    async def _crop(self, f: Frame, area) -> Image.Image | None:
+    async def _canvas_crop(self, f: Frame, area) -> Image.Image | None:
         """The canvas in this frame, or None when it is no picture."""
         x, y, w, h = area
         try:
@@ -2380,7 +2380,7 @@ class LiveAgent:
             return None
 
     async def _blank(self, area) -> bool:
-        look = await self._crop(self.s.ring.newest(), area)
+        look = await self._canvas_crop(self.s.ring.newest(), area)
         try:
             from . import board
 
@@ -2401,7 +2401,7 @@ class LiveAgent:
             if (found := await to_thread(windows.canvas)) is None:
                 return None
             x, y, w, h = area = paint.on_frame(found[0], found[2], f)
-            look = await self._crop(f, area)
+            look = await self._canvas_crop(f, area)
             if look is None:
                 return None
             at = paint.middles((0, 0, w, h))
