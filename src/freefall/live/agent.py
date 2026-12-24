@@ -3265,6 +3265,10 @@ class LiveAgent:
                             resolved, err = await self._resolve_line(line.strip(), **reveal)
                         finally:
                             self._act_lines_ran = 0
+                        if err and ran and self._new_dialog(dialogs):
+                            # A browser hides the page's controls behind its
+                            # dialog: "could not find 'City'" named no reason.
+                            return await self._stopped_by_dialog(done, ran)
                         if err:
                             return {"ok": False, "done": done, "error": err}
                         click_m = _CLICK_LINE.match(resolved)
@@ -3751,12 +3755,15 @@ class LiveAgent:
             if isinstance(c, dict) and c.get("layer") == "dialog" and not c.get("side") and (rect := rect_of(c))
         }
 
+    def _new_dialog(self, before: dict) -> list[tuple[int, int, int, int]]:
+        """The places of what sits in a dialog that came up since `before`."""
+        return [rect for k, rect in self._dialogs().items() if k not in before]
+
     def _in_the_way(self, place: tuple[int, int], before: dict) -> bool:
         """Did a dialog come up since `before` that `place` is not in? The app
         takes nothing outside it, and keys go to the dialog: a Return meant
         for a form would press its default button."""
-        now = self._dialogs()
-        new = [rect for k, rect in now.items() if k not in before]
+        new = self._new_dialog(before)
         if not new:
             return False
         left, top = min(r[0] for r in new), min(r[1] for r in new)

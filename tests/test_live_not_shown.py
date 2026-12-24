@@ -164,3 +164,19 @@ def test_a_dialog_already_up_does_not_stop_an_act():
     a, _calls, act = agent(elements)
     out = asyncio.run(a.tool_act(LINES))
     assert out["ok"] is True and len(sent(act)) == 4
+
+
+def test_a_dialog_that_hides_the_page_is_named_as_the_reason():
+    # Chrome lists nothing of the page while its alert is up.
+    name, company, elements = form()
+    a, _calls, act = agent(elements)
+    ok = {**el("button", "OK", 380, 350), "layer": "dialog"}
+
+    def run(lines):
+        if lines[0].startswith("type"):
+            elements[:] = [ok]
+        return [f"{lines[0]} (ok)"]
+
+    act.side_effect = run
+    out = asyncio.run(a.tool_act(LINES))
+    assert out["error"] == ACT_IN_THE_WAY and 'button "OK"' in out["screen_list"] and len(out["done"]) == 2
