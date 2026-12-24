@@ -159,7 +159,18 @@ def test_table_privacy_and_validation():
         with pytest.raises(ValueError):
             parse_table(bad)
     many = parse_table(dict(payload(), elements=[dict(FIELD, n=i) for i in range(1, 200)]))
-    assert len(many) == 150 and many.truncated
+    assert len(many) == 199 and not many.truncated  # all are kept: a name finds each
+    assert len(many.lines()) == 150  # the prompt still carries at most this many
+
+
+def test_a_long_table_gives_the_prompt_its_most_useful_elements():
+    rows = [dict(RESULT, n=i, title=f"file {i}", role="row") for i in range(1, 171)]
+    copies = [dict(SEND, n=200 + i, title="Copy") for i in range(20)]
+    send, box = dict(SEND, n=298, title="Send now"), dict(FIELD, n=299, title="Ask for follow-up changes")
+    lines = parse_table(dict(payload(), elements=[*rows, *copies, send, box])).lines(useful=True)
+    assert len(lines) == 150
+    assert "Send now" in lines[-2] and "Ask for follow-up changes" in lines[-1]  # in their own order
+    assert sum('"Copy"' in line for line in lines) == 3 and '"file 1"' in lines[0]
 
 
 def test_prompt_lists_elements_in_the_models_space():

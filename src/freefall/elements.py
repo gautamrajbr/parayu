@@ -35,8 +35,8 @@ from typing import Any
 
 from .commands import element_name, element_role, quote
 
-MAX_ELEMENTS = 150  # what the prompt may carry; the client sends at most this many
-MAX_WIRE_ELEMENTS = 300  # a table longer than this is refused outright
+MAX_ELEMENTS = 150  # what the prompt may carry
+MAX_WIRE_ELEMENTS = 300  # what the client sends at most; a longer table is refused outright
 MAX_TEXT = 200
 PROMPT_VALUE_CHARS = 60
 # help: the AX help text (tooltip); ancestor: the nearest named ancestor of an
@@ -154,16 +154,21 @@ class ElementTable:
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
 
-    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, *, tag_untrusted: bool = False) -> list[str]:
+    def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS, *, tag_untrusted: bool = False, useful: bool = False) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.
 
         The point is the element's centre in the coordinate space the model
         writes (pixels or the 0-1000 grid), so it can match ids to the image.
+        `useful`: a table over the limit gives its most useful elements
+        (most_useful), in the client's order, instead of its first ones.
         """
         from .safety.injection import looks_like_injection, sanitize_screen_text
 
         out = []
-        for n, el in list(self.elements.items())[:limit]:
+        shown = list(self.elements.items())
+        if useful and len(shown) > limit:
+            shown = [shown[i] for i in sorted(most_useful([el for _, el in shown])[:limit])]
+        for n, el in shown[:limit]:
             cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
@@ -201,6 +206,32 @@ class ElementTable:
         return "; ".join(parts)
 
 
+SAME_NAME_MAX = 3  # a chat has a "Copy" under every message: this many are worth a line
+_FIELD_ROLES = frozenset({"field", "combobox", "textfield", "textarea", "searchfield"})
+_ITEM_ROLES = frozenset({"row", "cell", "text", "statictext", "image"})
+
+
+def most_useful(elements: list[dict]) -> list[int]:
+    """The places of `elements`, the most useful first, for a list with no
+    room for all: text fields and what is in an open menu or dialog, then
+    named controls, then rows and text, then what has no name, is disabled or
+    has the same name again. Cutting from the bottom of the screen instead
+    lost the chat box and the Send button under a long file tree."""
+    seen: dict[tuple[str, str], int] = {}
+
+    def rank(el: dict) -> int:
+        role, name = element_role(el), element_name(el)
+        seen[role, name] = seen.get((role, name), 0) + 1
+        if el.get("layer") or (role in _FIELD_ROLES and el.get("enabled") is not False):
+            return 0
+        if not name or el.get("enabled") is False or seen[role, name] > SAME_NAME_MAX:
+            return 3
+        return 2 if role in _ITEM_ROLES else 1
+
+    ranks = [rank(el) for el in elements]
+    return sorted(range(len(elements)), key=ranks.__getitem__)
+
+
 def page_text(v: Any) -> str | None:
     """A desk's `page_text` as the prompt may carry it: printable lines with
     their spaces collapsed, no empty line, no fence marker, at most
@@ -225,8 +256,9 @@ def page_text_block(text: str | None) -> list[str]:
 def parse_table(data: dict) -> ElementTable:
     """Validate an `ax.elements` payload. Raises ValueError when malformed.
 
-    Keeps elements whose centre lies inside the frame and caps the table at
-    MAX_ELEMENTS in the client's order (actionable and enabled first).
+    Keeps elements whose centre lies inside the frame, in the client's order
+    (actionable and enabled first). All of them: the prompt carries fewer
+    (`lines`), but a click by name or number may be on any.
     """
     table, seq, frame, els = data.get("table"), data.get("frame_seq"), data.get("frame"), data.get("elements")
     if not (isinstance(table, str) and 0 < len(table) <= 64 and table.isprintable()):
@@ -264,9 +296,6 @@ def parse_table(data: dict) -> ElementTable:
         if e.get("layer") in LAYERS:
             el["layer"] = e["layer"]
         out[n] = el
-        if len(out) >= MAX_ELEMENTS:
-            break
-    capped = len(out) >= MAX_ELEMENTS and len(els) > len(out)
     unread = data.get("front_unread")
     return ElementTable(
         table,
@@ -274,7 +303,7 @@ def parse_table(data: dict) -> ElementTable:
         w,
         h,
         out,
-        truncated=data.get("truncated") is True or capped,
+        truncated=data.get("truncated") is True,
         front_unread=unread if unread in FRONT_UNREAD else None,
         page_text=page_text(data.get("page_text")),
     )

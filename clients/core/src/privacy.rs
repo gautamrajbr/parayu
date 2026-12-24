@@ -282,7 +282,13 @@ pub fn dialog_text(d: &AxNode, binding: TargetBinding) -> String {
     out.join(" ").chars().take(DIALOG_LIMIT).collect()
 }
 
-pub const MAX_ELEMENTS: usize = 150;
+/// What a table holds at most, and the most the brain takes. It gives the
+/// model the most useful of them, and finds any of them by name.
+pub const MAX_ELEMENTS: usize = 300;
+/// Rows of a table over its cap that are kept for text fields. In reading
+/// order the chat box at the bottom of a code editor comes last, and the cap
+/// cut it off: nobody could type there.
+const FIELDS_KEPT: usize = 20;
 const CONTROLS: [&str; 13] = [
     "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
     "terminal",
@@ -293,7 +299,8 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// open menu or dialog (`AxNode::layer`) comes first: it is on top, and the
 /// cap must never cut it for controls behind it. Then, within each, enabled
 /// controls, then disabled ones, then text and images, each in reading
-/// order; at most 150 (`truncated` when more). Nodes of other processes,
+/// order; at most 300 (`truncated` when more), and of those cut off the
+/// first [`FIELDS_KEPT`] text fields stay. Nodes of other processes,
 /// secure fields and their subtrees are dropped. A node needs positive
 /// dimensions and a centre inside the frame to be listed, but its children
 /// can qualify independently.
@@ -416,8 +423,7 @@ pub fn desktop_table(
     other.truncate(TASKBAR_ROWS);
     sort(&mut front);
     let room = MAX_ELEMENTS - other.len();
-    truncated |= front.len() > room;
-    front.truncate(room);
+    truncated |= cut(&mut front, room);
     let front_rows = front.len();
     front.extend(other);
     let (table, more) = number(front, MAX_ELEMENTS);
@@ -474,13 +480,39 @@ fn walk<'a>(
     }
 }
 
+/// Cut sorted rows to `cap`; true when there were more. Enabled text fields
+/// past the cap, at most [`FIELDS_KEPT`], take the place of the last rows
+/// before it that are neither fields nor in an open layer.
+fn cut(found: &mut Vec<Found<'_>>, cap: usize) -> bool {
+    if found.len() <= cap {
+        return false;
+    }
+    let field = |(g, _, n, _): &Found<'_>| *g == 0 && n.role == "field";
+    let late: Vec<usize> = (cap..found.len())
+        .filter(|i| field(&found[*i]))
+        .take(FIELDS_KEPT)
+        .collect();
+    let give: Vec<usize> = (0..cap)
+        .rev()
+        .filter(|i| found[*i].1.is_none() && !field(&found[*i]))
+        .take(late.len())
+        .collect();
+    let stay = &late[..give.len()];
+    let mut i = 0;
+    found.retain(|_| {
+        let keep = if i < cap { !give.contains(&i) } else { stay.contains(&i) };
+        i += 1;
+        keep
+    });
+    true
+}
+
 /// Number the rows in order, at most `cap` (`truncated` when more).
 fn number(mut found: Vec<Found<'_>>, cap: usize) -> (Vec<AxElement>, bool) {
     sort(&mut found);
-    let truncated = found.len() > cap;
+    let truncated = cut(&mut found, cap);
     let table = found
         .into_iter()
-        .take(cap)
         .enumerate()
         .map(|(i, (_, layer, n, dialog))| AxElement {
             n: Some(i as u32 + 1),
@@ -665,7 +697,7 @@ mod tests {
             ]
         );
         assert!(!truncated);
-        let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
+        let many: Vec<AxNode> = (0..350).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
     }
@@ -787,8 +819,40 @@ mod tests {
     }
 
     #[test]
+    fn the_cap_keeps_the_text_fields_at_the_bottom_of_a_busy_window() {
+        // A code editor: a long file tree and tabs, then a chat panel whose
+        // text field is the lowest thing on screen.
+        let mut nodes: Vec<AxNode> = (0..400).map(|i| node("row", "file", APP, [0, i * 2, 200, 2])).collect();
+        nodes.push(node("field", "Ask for follow-up changes", APP, [700, 900, 200, 40]));
+        let mut off = node("field", "Not now", APP, [700, 950, 200, 20]);
+        off.enabled = false;
+        nodes.push(off);
+        let desk = [crate::backend::DesktopRoot {
+            owner: APP,
+            nodes: nodes.clone(),
+            front: true,
+        }];
+        let (one_app, cut) = element_table(&nodes, APP, [1000, 1000]);
+        let (desktop, desktop_cut, front) = desktop_table(&desk, &[], [1000, 1000]);
+        assert_eq!((cut, desktop_cut, front), (true, true, MAX_ELEMENTS));
+        for table in [one_app, desktop] {
+            assert_eq!(table.len(), MAX_ELEMENTS);
+            let last = table.last().unwrap();
+            assert_eq!(last.title.as_deref(), Some("Ask for follow-up changes"));
+            assert_eq!(table[0].y, 0); // the top of the window is still there
+            assert!(table.iter().enumerate().all(|(i, e)| e.n == Some(i as u32 + 1)));
+        }
+        // Many fields take at most FIELDS_KEPT rows from what is above them.
+        let mut form: Vec<AxNode> = (0..350).map(|i| node("row", "r", APP, [0, i, 200, 1])).collect();
+        form.extend((0..100).map(|i| node("field", "f", APP, [0, 400 + i, 200, 1])));
+        let (table, _) = element_table(&form, APP, [1000, 1000]);
+        let fields = table.iter().filter(|e| e.role == "field").count();
+        assert_eq!((table.len(), fields), (MAX_ELEMENTS, 20));
+    }
+
+    #[test]
     fn the_cap_never_cuts_an_open_dialog_for_controls_behind_it() {
-        let mut behind: Vec<AxNode> = (0..200)
+        let mut behind: Vec<AxNode> = (0..350)
             .map(|i| node("cell", "c", APP, [i % 10 * 40, i / 10 * 20, 30, 10]))
             .collect();
         behind.push(layer(
@@ -914,7 +978,7 @@ mod tests {
         assert_eq!((truncated, front), (false, 1));
 
         // A busy window and a full taskbar: the taskbar keeps its rows.
-        let busy: Vec<AxNode> = (0..300)
+        let busy: Vec<AxNode> = (0..500)
             .map(|i| node("cell", "c", APP, [i % 20 * 40, i / 20 * 20, 30, 10]))
             .collect();
         let pinned: Vec<AxNode> = (0..60)

@@ -107,7 +107,7 @@ def test_bad_frames_are_rejected():
                 "table": "t",
                 "frame_seq": 1,
                 "frame": [1, 1],
-                "elements": [{"role": "button", "x": 0, "y": 0, "w": 1, "h": 1}] * 151,
+                "elements": [{"role": "button", "x": 0, "y": 0, "w": 1, "h": 1}] * 301,
             },
         )
     )

@@ -2073,7 +2073,7 @@ class Brain:
             hints=hints,
             dry_run=self.cfg.dry_run,
             space=self.space,
-            elements=table.lines(self.space, tag_untrusted=True) if table else None,
+            elements=table.lines(self.space, tag_untrusted=True, useful=True) if table else None,
             elements_truncated=bool(table and table.truncated),
             front_not_answering=bool(table and table.front_unread),
             page_text=table.page_text if table else None,

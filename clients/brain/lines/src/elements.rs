@@ -18,9 +18,9 @@ use freefall_pycompat::text::{is_format_char, is_printable, is_printable_char, l
 
 use crate::commands::{element_name, quote};
 
-/// What the prompt may carry; the client sends at most this many.
+/// What the prompt may carry.
 pub const MAX_ELEMENTS: usize = 150;
-/// A longer table is refused outright.
+/// What the client sends at most; a longer table is refused outright.
 pub const MAX_WIRE_ELEMENTS: usize = 300;
 pub const MAX_TEXT: usize = 200;
 pub const PROMPT_VALUE_CHARS: usize = 60;
@@ -175,8 +175,7 @@ impl ElementTable {
 }
 
 /// `parse_table`: validate an `ax.elements` payload, keeping the elements
-/// whose centre lies inside the frame, at most MAX_ELEMENTS in the client's
-/// order. The error is Python's ValueError text.
+/// whose centre lies inside the frame, all of them, in the client's order. The error is Python's ValueError text.
 pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static str> {
     let table = match data.get("table") {
         Some(Value::String(t)) if (1..=64).contains(&len(t)) && is_printable(t) => t.clone(),
@@ -236,18 +235,14 @@ pub fn parse_table(data: &Map<String, Value>) -> Result<ElementTable, &'static s
             el.insert("layer".into(), Value::String(layer.clone()));
         }
         out.push((n, el));
-        if out.len() >= MAX_ELEMENTS {
-            break;
-        }
     }
-    let capped = out.len() >= MAX_ELEMENTS && els.len() > out.len();
     Ok(ElementTable {
         table,
         frame_seq: seq,
         width: w,
         height: h,
         elements: out,
-        truncated: data.get("truncated") == Some(&Value::Bool(true)) || capped,
+        truncated: data.get("truncated") == Some(&Value::Bool(true)),
     })
 }
 
