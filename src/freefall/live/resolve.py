@@ -298,12 +298,24 @@ def not_that_chat(target: str, c: dict) -> bool:
     return address_bar(c) or not named & _word_set(candidate_text(c))
 
 
+_REFUSES = re.compile(r"\b(don['\u2019]?t|do\s+not|never)\b", re.I)
+
+
+def _opposite(target: str, c: dict) -> bool:
+    """A button that says not to do what the target says, or the other way
+    round: "Save" is never "Don't save"."""
+    name = element_name(c)
+    if element_role(c) in STATIC_TEXT or c.get("role") in ITEM_ROLES or len(name.split()) > 4:
+        return False
+    return bool(_REFUSES.search(name)) != bool(_REFUSES.search(target))
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
     asked, field = panel_field(target, candidates)
     if asked:
         return (field, 1.0) if field is not None else None
-    candidates = [c for c in candidates if not not_that_chat(target, c)]
+    candidates = [c for c in candidates if not not_that_chat(target, c) and not _opposite(target, c)]
     content, roles, ordinal = _target_words(target)
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
@@ -326,9 +338,17 @@ def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tup
         # Equal matches: one on screen wins over one scrolled out of view
         # (LIST_OUT_OF_VIEW, marked with its side), what sits in an open
         # menu, popover, sheet or dialog wins (it is on top; the one behind
-        # may be covered), then the higher.
+        # may be covered), then the one of exactly that name ("Save" before
+        # "Save as"), then the higher.
         s, c = max(
-            scored, key=lambda sc: (sc[0], not sc[1].get("side"), bool(sc[1].get("layer")), -sc[1].get("y", 0))
+            scored,
+            key=lambda sc: (
+                sc[0],
+                not sc[1].get("side"),
+                bool(sc[1].get("layer")),
+                words(element_name(sc[1])) == content,
+                -sc[1].get("y", 0),
+            ),
         )
         return c, s
     # Ordinals: among good matches, keep the most common role (rows of
@@ -899,6 +919,45 @@ def _keyed(elements: list[dict]) -> list[tuple[tuple[str, str, int], int, dict]]
     return out
 
 
+_WHOLES = ("button", "link", "tab", "menuitem", "checkbox", "radio")
+
+
+def _without_parts(rows: list[tuple]) -> list[tuple]:
+    """The rows without what only repeats the control it is drawn on: a
+    picture in a button, and a text whose words are in the button's name
+    ("30°C" in "Widgets 30°C Sunny"). About one line in eight on a Windows
+    desktop, sent to the model with every list. Still found by name."""
+    wholes = [
+        (*rect, element_name(c).casefold())
+        for _, _, c in rows
+        if element_role(c) in _WHOLES and element_name(c) and (rect := rect_of(c))
+    ]
+
+    def part(c: dict) -> bool:
+        role, rect = element_role(c), rect_of(c)
+        if role not in ("text", "image") or not rect or c.get("side"):
+            return False
+        x, y, w, h = rect
+        name = element_name(c).casefold()
+        return any(
+            bx <= x and by <= y and x + w <= bx + bw and y + h <= by + bh and (role == "image" or name in whole)
+            for bx, by, bw, bh, whole in wholes
+        )
+
+    return [r for r in rows if not part(r[2])]
+
+
+_PASSING = re.compile(r'^#\d+ button "(Clock|Widgets) ')
+_MEMORY = re.compile(r'^#\d+ (tab ".*?) - Memory usage - [\d.,]+ [KMG]B')
+
+
+def steady(text: str) -> list[str]:
+    """A list without what changes by itself: the clock, the weather, and the
+    memory use in a Chrome tab's name. A list that differs in these alone is
+    not worth sending again."""
+    return [_MEMORY.sub(r"\1", line) for line in text.splitlines() if not _PASSING.match(line)]
+
+
 @dataclass
 class SentList:
     t: float
@@ -964,6 +1023,7 @@ class ScreenList:
         pages = page_rects(elements)
         addresses = [] if LIST_ADDRESS_VALUE else [c["value"].strip() for c in elements if address_bar(c)]
         rows = [r for r in _keyed(elements) if not (addresses and repeats_address(r[2], addresses))]
+        rows = _without_parts(rows)
         documents = panel_documents([c for _, _, c in rows])
         panels = {id(c): next(iter(panel_names(c, documents)), "") for _, _, c in rows if c.get("role") in TEXT_ROLES}
         # The question of each dialog, on the first line of what is in it.

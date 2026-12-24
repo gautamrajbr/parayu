@@ -975,3 +975,46 @@ def test_a_field_called_to_is_found_by_name():
     to, subject = ({"role": "field", "title": t, "x": 9, "y": y, "w": 90, "h": 9} for t, y in (("To", 9), ("Subject", 40)))
     assert match_ax("To", [subject, to])[0] is to and match_ax("the To field", [subject, to])[0] is to
     assert match_ax("the subject", [to, subject])[0] is subject
+
+
+def test_what_is_drawn_on_a_button_gets_no_line_of_its_own():
+    weather = el("button", "Widgets 30°C Sunny", 0, 700, 200, 40)
+    parts = [el("text", "30°C", 40, 705, 40, 15), el("text", "Sunny", 40, 720, 40, 15), el("image", "Badge", 5, 705, 20, 20)]
+    keep = [el("text", "Sunny", 400, 100), el("image", "Chart", 400, 200), el("text", "New", 40, 712, 30, 10)]
+    lines = ScreenList().build([weather, *parts, *keep])[0].splitlines()[1:]
+    assert [line.split(" ", 1)[1] for line in lines] == [
+        'button "Widgets 30°C Sunny"', 'text "Sunny"', 'image "Chart"', 'text "New"'
+    ]
+
+
+def test_the_clock_and_the_weather_alone_send_no_list():
+    screen = [
+        el("button", "Clock 11:36", 900, 700),
+        el("tab", "Mail - Memory usage - 17.8 MB", 10, 5),
+        SEND,
+    ]
+    a, _calls, _act = agent(screen)
+
+    async def run():
+        assert await a.send_list([dict(e) for e in screen])
+        screen[0]["title"], screen[1]["title"] = "Clock 11:37", "Mail - Memory usage - 19.1 MB"
+        assert not await a.send_list([dict(e) for e in screen])
+        screen[1]["title"] = "Inbox"
+        assert await a.send_list([dict(e) for e in screen])
+
+    asyncio.run(run())
+
+
+def test_save_is_never_dont_save():
+    # Closing a document asks Save, Don't save, Cancel: "Save" threw the work away.
+    save, dont, cancel, save_as = (
+        el("button", t, x, y) for t, x, y in (("Save", 9, 90), ("Don\u2019t Save", 9, 9), ("Cancel", 9, 40), ("Save as", 9, 5))
+    )
+    for screen in ([save, dont, cancel, save_as], [save_as, cancel, dont, save]):
+        assert match_ax("Save", screen)[0] is save and match_ax("the save button", screen)[0] is save
+        assert match_ax("Don't save", screen)[0] is dont and match_ax("dont save", screen)[0] is dont
+        assert match_ax("save as", screen)[0] is save_as
+    assert match_ax("Save", [dont, cancel]) is None and match_ax("dont save", [save, cancel]) is None
+    # A line of text or a row is found by any of its words.
+    row = el("row", "Don't forget the milk", 9, 9)
+    assert match_ax("milk", [row])[0] is row
