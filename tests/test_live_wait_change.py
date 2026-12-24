@@ -185,7 +185,8 @@ def test_talking_over_the_wait_ends_the_act_at_once():
             await asyncio.sleep(0.005)
 
     asyncio.run(run())
-    assert a._reply.await_args.args[1] == {"ok": False, "error": BARGED_IN}
+    reply = a._reply.await_args.args[1]
+    assert reply["ok"] is False and reply["error"] == BARGED_IN and reply["not_run"] == ["wait change 30"]
     assert act.await_count == 0
 
 

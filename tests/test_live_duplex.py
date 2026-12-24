@@ -524,7 +524,9 @@ def test_duplex_talking_over_a_running_tool_call_stops_it():
             await _settle()
             # Stopped inside its first line: the second never ran, and the model is told why.
             assert ran == [['click @"Safari"']]
-            assert _results(sock)["c1"] == {"ok": False, "error": "stopped: the user started talking over you"}
+            told = _results(sock)["c1"]
+            assert told["ok"] is False and told["error"] == "stopped: the user started talking over you"
+            assert told["not_run"] == ['click @"Safari"', 'click @"Address bar"']
             assert not agent.tasks
         finally:
             await agent.close()

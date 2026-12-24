@@ -180,6 +180,13 @@ _DROPDOWNS = ("combobox", "popupbutton", "menubutton")
 DROPDOWN_OPEN_S = 0.6  # at most: the list of a dropdown is looked for this long
 _ROWS = ("row", "option", "listitem", "menuitem", "cell")
 OPENED_WAIT_S = 2.0
+REPLACED_CHARS = 60
+# A box for something one writes, or for several people: what it holds may
+# be a draft to go on with, or somebody who stays.
+_DRAFTS = re.compile(r"\b(to|cc|bcc|recipients?|message|chat|ask|prompt|reply|comment|notes?|compose|follow-up|describe|description)\b", re.I)
+ONE_LINE_PX = 60  # a field no higher than this holds one line, at 150 percent too
+_CUTS = re.compile(r"^\s*press\s+ctrl\+[xc]\s*$", re.I)
+_PASTES = re.compile(r"^\s*press\s+ctrl\+v\s*$", re.I)
 LOOKS_AGAIN = 2  # after a line that ran, a name that is not on screen is looked for again
 LOOK_AGAIN_S = 0.3
 FRONT_READY_S = 0.15  # a window that just came up takes keys a moment later
@@ -493,6 +500,19 @@ def agrees_without_acting(reply: str) -> bool:
 
 
 _CLICK_LINE = re.compile(r"^(click|double)\s+-?\d+\s+-?\d+\s*$")
+
+
+def _pasted_into(lines: list[str]) -> list[str]:
+    """File Explorer pastes into the folder it shows, never into one that is
+    only selected: `click #209` (Trips), `press ctrl+v` after a cut in the
+    same act means to open Trips first."""
+    out, cut = list(lines), False
+    for i, line in enumerate(out):
+        if _CUTS.match(line):
+            cut = True
+        elif cut and i and _PASTES.match(line) and re.match(r"\s*click\b", out[i - 1], re.I):
+            out[i - 1] = re.sub(r"(?i)^(\s*)click\b", r"\1double", out[i - 1])
+    return out
 
 
 def _target_name(found: list[Found | None]) -> str:
@@ -2602,7 +2622,7 @@ class LiveAgent:
             self._barged.discard(ev.call_id)
             result = {"ok": False, "error": BARGED_IN if barged else "stopped by the user"}
             done, batch = getattr(self, "_act_so_far", None) or ([], ())
-            if barged and ev.name == "act" and done:
+            if barged and ev.name == "act" and batch:
                 # Told only "stopped", the model went on as if To and Subject
                 # were filled in, and sent a mail without them.
                 result |= {"done": list(done), "not_run": list(batch[len(done) :]), "note": BARGED_PART}
@@ -3188,6 +3208,8 @@ class LiveAgent:
                     return {"ok": False, "done": [], "error": QUEUED_AFTER_DENY}
                 self.denials += 1
             return {"ok": False, "done": [], "error": f"act accepts at most {ACT_LINE_LIMIT} lines. No lines ran."}
+        if self._front_app() == "explorer":
+            lines = _pasted_into(lines)
         batch = tuple(lines)  # the checked batch, unchanged across awaits
         key = act_key(batch)
         done: list[str] = []
@@ -3318,6 +3340,7 @@ class LiveAgent:
                 # the field once the act has run (_not_shown).
                 typed: list[dict] = []
                 focused: dict | None = None
+                typed_next: str | None = None  # what the field just clicked holds, when text typed next replaces it
                 chosen_now = False  # the line before clicked the choice it was to type in a dropdown
                 shown_before = await self._field_values() if any(_TEXT_LINE.match(k) for k in key) else {}
                 last_click_target: tuple[str, str] | None = None
@@ -3347,6 +3370,7 @@ class LiveAgent:
                         done.append(f"{line.strip()} (ok: on screen after {waited:.1f} s)")
                         continue
                     choice: tuple[tuple[str, str], tuple[int, int]] | None = None
+                    instead = ""
                     for attempt in range(STALE_RETRIES + 1):
                         before = self.s.ring.newest()
                         self._resolved_targets = []
@@ -3450,6 +3474,13 @@ class LiveAgent:
                             break
                         rows = self._rows() if click_m is not None else {}
                         front = self._front_window() if _OPENS_WINDOW.match(resolved) else None
+                        if typed_next is not None and _TEXT_LINE.match(resolved):
+                            # The click leaves the cursor in what the field
+                            # holds: "12" typed in a field with 21 made 2112.
+                            cleared = await self.s.live_act(["press ctrl+a"])
+                            if cleared and not act_failed(cleared[-1]):
+                                instead = typed_next
+                        typed_next = None
                         switched = await self._switch_to_open(resolved)
                         out = [switched] if switched else await self.s.live_act([resolved])
                         status = out[-1] if out else "no result"
@@ -3469,12 +3500,15 @@ class LiveAgent:
                     # What was clicked, by name: "click 470 199 (ok)" let the
                     # model take a click on the wrong row for the right one.
                     done.append(_with_name(status, cur_target[1] if cur_target else _TYPED.match(line)[1] if choice else ""))
+                    if instead and done[-1].endswith(" (ok)"):
+                        done[-1] = f"{done[-1][:-5]} in place of {quote(instead)} (ok)"
                     ran.append(resolved)
                     if click_m is not None:
                         ran_names[resolved] = cur_target[1] if cur_target is not None else ""
                         found = self._resolved_targets[0] if len(self._resolved_targets) == 1 else None
                         rn = role_and_name(found.label) if found is not None else None
                         focused = {"field": rn, "click": line.strip(), "raw": line, "resolved": resolved} if rn else None
+                        typed_next = self._held_text(found)
                         if focused is not None and rn[0] in _DROPDOWNS:
                             focused["rows"] = set(rows)
                         into = place if rn and rn[0] == "field" else None
@@ -4051,6 +4085,19 @@ class LiveAgent:
             return None
         self._row_doubted = self.user_inputs
         return ACT_OTHER_ROW.format(this=quote(rn[1][:60]), that=" and ".join(quote(n[:60]) for n in named[:3]))
+
+    def _held_text(self, found: Found | None) -> str | None:
+        """The short text a one-line field holds, or None: typed right after
+        a click on it, new text takes its place. Not for a long text, a box
+        of several lines or a chat box, where it may be meant to be added."""
+        rn = role_and_name(found.label) if found is not None else None
+        c = by_role_and_name(*rn, self.resolver.known(fresh_s=None) or []) if rn and rn[0] == "field" else None
+        value, rect = (c.get("value"), rect_of(c)) if c is not None else (None, None)
+        if not isinstance(value, str) or not value.strip() or not rect or c.get("placeholder") == value:
+            return None
+        if len(value) > REPLACED_CHARS or "\n" in value or rect[3] > ONE_LINE_PX or _DRAFTS.search(element_name(c)):
+            return None
+        return value
 
     def _hits_dropdown(self) -> bool:
         found = self._resolved_targets[0] if len(self._resolved_targets) == 1 else None

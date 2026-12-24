@@ -407,3 +407,40 @@ def test_a_name_missing_for_a_moment_is_looked_for_again():
     b.resolver.find = slow
     out = asyncio.run(b.tool_act(['click @"Gone"']))
     assert out["ok"] is False and looks == ["Gone"]
+
+
+def test_new_text_takes_the_place_of_what_a_field_held():
+    # "12" typed after a click on a field with 21 in it made 2112.
+    pens = el("field", "Pens quantity", 40, 60, value="21")
+    empty = el("field", "City", 40, 100, value="")
+    note = el("field", "Note", 40, 140, value="call Sam")
+    long = el("field", "Address", 40, 180, value="x" * 80)
+    a, _calls, act = agent([pens, empty, note, long, SAVE])
+    out = asyncio.run(a.tool_act(['click @"Pens quantity"', 'type "12"', 'click @"City"', 'type "Porto"']))
+    assert sent(act) == ["click 80 72", "press ctrl+a", 'type "12"', "click 80 112", 'type "Porto"']
+    assert out["done"][1] == 'type "12" in place of "21" (ok)' and len(out["done"]) == 4
+    act.reset_mock()
+    # What may be a draft is added to, and a key in between says how it is meant.
+    asyncio.run(a.tool_act(['click @"Note"', 'type "x"', 'click @"Address"', 'type "y"']))
+    asyncio.run(a.tool_act(['click @"Pens quantity"', "press end", 'type "3"']))
+    assert "press ctrl+a" not in sent(act)
+
+
+def test_a_paste_after_a_click_on_a_folder_opens_it_first():
+    rows = [el("row", "zebra.txt", 40, 60), el("row", "Trips", 40, 100)]
+    a, _calls, act = agent(rows)
+
+    def app(lines):
+        if lines[0].startswith("double"):
+            rows.clear()
+        return [f"{lines[0]} (ok)"]
+
+    act.side_effect = app
+    a._front_app = lambda: "explorer"
+    asyncio.run(a.tool_act(['click @"zebra.txt"', "press ctrl+x", 'click @"Trips"', "press ctrl+v"]))
+    assert sent(act) == ["click 80 72", "press ctrl+x", "double 80 112", "press ctrl+v"]
+    # In any other app a click is where the text goes.
+    b, _calls, act = agent([el("field", "City", 40, 60), SAVE])
+    b._front_app = lambda: "chrome"
+    asyncio.run(b.tool_act(["press ctrl+c", 'click @"City"', "press ctrl+v"]))
+    assert sent(act) == ["press ctrl+c", "click 80 72", "press ctrl+v"]

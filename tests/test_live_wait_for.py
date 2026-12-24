@@ -264,7 +264,9 @@ def test_talking_over_the_wait_ends_the_act_at_once_and_leaves_no_task():
 
     took, others = asyncio.run(run())
     assert took < 0.5 and others == []
-    assert a._reply.await_args.args[1] == {"ok": False, "error": BARGED_IN}
+    reply = a._reply.await_args.args[1]
+    assert reply["ok"] is False and reply["error"] == BARGED_IN
+    assert reply["done"] == [] and reply["not_run"] == ['wait @"OK" 30', 'click @"OK"']
     assert act.await_count == 0
 
 
