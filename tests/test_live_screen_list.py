@@ -23,7 +23,15 @@ from freefall.elements import ElementStore
 from freefall.live.agent import LiveAgent, _scroll_words, live_prompt
 from freefall.live.base import LiveEvent
 from freefall.live.fake import FakeLiveBackend
-from freefall.live.resolve import LIST_HEADER, LIST_MAX_CHARS, LIST_MAX_LINES, Resolver, ScreenList
+from freefall.live.resolve import (
+    LIST_HEADER,
+    LIST_MAX_CHARS,
+    LIST_MAX_LINES,
+    Resolver,
+    ScreenList,
+    match_ax,
+    panel_field,
+)
 from freefall.types import Frame
 
 
@@ -140,7 +148,7 @@ def test_the_list_is_capped_in_lines_and_characters():
     many = [el("button", f"Button number {i} " + "y" * 40, 10 + i, 10 + 30 * (i % 25)) for i in range(400)]
     text, entries = ScreenList().build(many)
     assert len(text) <= LIST_MAX_CHARS and len(text.splitlines()) - 1 <= LIST_MAX_LINES
-    assert len(entries) == len(text.splitlines()) - 1
+    assert len(entries) == len(text.splitlines()) - 2  # the header, and the line that says how many are left out
     short = [el("button", f"B{i}", 10, 10 + i) for i in range(400)]
     text, entries = ScreenList().build(short)
     assert len(entries) == LIST_MAX_LINES == 150
@@ -802,3 +810,162 @@ def test_a_control_not_found_while_the_app_in_front_is_not_answering_says_so(mon
         "so its controls are not listed; wait a moment and try again"
     )
     assert resolved is None and "the app in front is not answering yet" in why, why
+
+
+def editor(rows=200):
+    """A code editor as measured: a long file tree and tabs, then two chat
+    panels, each a named document whose field does not say whose it is."""
+
+    def el(role, title, x, y, w, h):
+        return {"role": role, "title": title, "x": x, "y": y, "w": w, "h": h}
+
+    return [
+        el("document", "jump-master - Antigravity IDE", 0, 0, 1920, 1032),
+        *(el("button", f"a file with quite a long name {i}", 5, 70 + 4 * i, 200, 4) for i in range(rows)),
+        el("document", "RootWebArea", 1270, 70, 650, 940),
+        el("document", "", 1270, 70, 650, 940),
+        el("document", "Codex", 1270, 70, 650, 940),
+        el("document", "List maxtok rules", 1270, 70, 650, 940),
+        el("field", "Ask for follow-up changes", 1290, 910, 610, 40),
+        el("document", "RootWebArea", 885, 65, 384, 653),
+        el("document", "Where is the exe to run", 885, 65, 384, 653),
+        el("row", 'Try: "click the Codex chat box and type hello".', 903, 300, 349, 20),
+        el("field", "Message input", 903, 601, 349, 40),
+    ]
+
+
+@pytest.mark.parametrize("rows", [3, 200])
+def test_a_chat_box_in_an_editor_panel_is_listed_with_its_panel(rows):
+    text, entries = ScreenList().build(editor(rows))
+    assert '"Ask for follow-up changes" (in panel "Codex")' in text
+    assert '"Message input" (in panel "Where is the exe to run")' in text
+    assert "a file with quite a long name 0" in text
+    assert len(text) <= LIST_MAX_CHARS and len(entries) <= LIST_MAX_LINES
+
+
+@pytest.mark.parametrize("said", ["Codex chat box", "the code x chat", "message box in Codex", "Codex input field"])
+def test_a_chat_box_named_by_its_panel_is_its_field_not_chat_text(said):
+    assert match_ax(said, editor(3))[0]["title"] == "Ask for follow-up changes"
+
+
+@pytest.mark.parametrize("said", ["Codex chat button", "Cursor chat box", "chat box"])
+def test_only_a_field_in_the_named_panel_is_taken(said):
+    assert panel_field(said, editor(3)) == (False, None)
+
+
+def claude(title="Where is the exe to run"):
+    """The editor with Claude Code's own button: its panel is named after the
+    chat, and only the editor's controls say Claude."""
+    button = {"role": "button", "title": "Claude Code: Open", "x": 1182, "y": 39, "w": 22, "h": 22}
+    return [{**e, "title": title} if e["title"] == "Where is the exe to run" else e for e in editor(3)] + [button]
+
+
+@pytest.mark.parametrize("title", ["Where is the exe to run", "fix the codex chat"])
+def test_claude_codes_chat_box_is_known_though_its_panel_is_named_after_the_chat(title):
+    assert '"Message input" (in panel "Claude Code")' in ScreenList().build(claude(title))[0]
+    for said in ("Claude chat box", "Claude Code message box", "the box in Claude"):
+        assert match_ax(said, claude(title))[0]["title"] == "Message input"
+    # The panel's own dropdown is not the box to type in.
+    models = {"role": "combobox", "title": "Switch model", "x": 950, "y": 650, "w": 87, "h": 18}
+    assert match_ax("Claude chat box", [*claude(title), models])[0]["title"] == "Message input"
+    # A chat about Codex is still Claude's.
+    assert match_ax("Codex chat box", claude(title))[0]["title"] == "Ask for follow-up changes"
+
+
+def test_a_message_field_in_another_assistants_panel_is_not_claudes():
+    theirs = [{**e, "title": "Antigravity"} if e["title"] == "Where is the exe to run" else e for e in claude()]
+    assert '"Message input" (in panel "Antigravity")' in ScreenList().build(theirs)[0]
+    assert match_ax("Claude chat box", theirs) is None
+
+
+def test_the_editors_own_assistant_beside_claude_keeps_its_box():
+    # As measured: both boxes are called "Message input".
+    def el(role, title, y, h):
+        return {"role": role, "title": title, "x": 1373, "y": y, "w": 547, "h": h}
+
+    own = [el("document", "Agent", 35, 975), el("document", "Antigravity", 35, 975), el("combobox", "Message input", 909, 40)]
+    both = [e for e in claude() if e["x"] != 1270 and e["x"] != 1290] + own
+    text = ScreenList().build(both)[0]
+    assert text.count('(in panel "Claude Code")') == 1 and 'combobox "Message input" (in panel "Agent")' in text
+    assert match_ax("Claude chat box", both)[0]["role"] == "field"
+    assert match_ax("Antigravity chat box", both)[0]["role"] == "combobox"
+
+
+def test_a_chat_box_is_never_a_line_that_talks_about_it():
+    said = {"role": "row", "title": "click the Claude chat box and type hello", "x": 509, "y": 300, "w": 800, "h": 20}
+    assert match_ax("Claude chat box", [said]) is None
+    assert match_ax("Claude chat row", [said])[0] is said
+
+
+def test_a_chat_box_the_client_did_not_list_is_found_in_the_picture_not_in_chat_text():
+    listed = [e for e in editor(3) if e["title"] != "Ask for follow-up changes"]
+    chooser, seen = AsyncMock(), []
+
+    class Grounder:
+        name = "test"
+
+        async def locate(self, target, frame):
+            seen.append(target)
+            return 1500, 930
+
+    async def query():
+        return listed
+
+    r = Resolver(query, Grounder(), lambda: Frame(b"x", 1920, 1080, 0.0), chooser)
+    found = asyncio.run(r.find("Codex chat box", wait_s=0))
+    assert (found.x, found.y) == (1500, 930) and seen == ["Codex chat box"]
+    assert chooser.mock_calls == []
+
+
+def test_a_second_window_of_the_editor_does_not_name_the_panel():
+    other = {"role": "document", "title": "other - Antigravity IDE", "x": 0, "y": 0, "w": 1920, "h": 1032}
+    both = [other, *editor(3)]
+    assert '"Ask for follow-up changes" (in panel "Codex")' in ScreenList().build(both)[0]
+    assert match_ax("Codex chat box", both)[0]["title"] == "Ask for follow-up changes"
+    # Its own panel may lie over this window's: the named one still counts.
+    both.insert(1, {"role": "document", "title": "Agent", "x": 1270, "y": 60, "w": 650, "h": 950})
+    assert match_ax("Codex chat box", both)[0]["title"] == "Ask for follow-up changes"
+
+
+def test_an_assistants_chat_box_is_never_the_address_bar_or_another_assistants():
+    bar = {"role": "field", "title": "Address and search bar", "value": "chatgpt.com/c/1", "x": 9, "y": 9, "w": 9, "h": 9}
+    ask = {"role": "field", "title": "Ask ChatGPT", "x": 9, "y": 99, "w": 9, "h": 9}
+    assert match_ax("Codex chat box", [bar, ask]) is None
+    assert match_ax("ChatGPT chat box", [bar, ask])[0] is ask
+    assert match_ax("address bar", [bar, ask])[0] is bar
+
+
+def test_a_full_list_drops_repeats_and_says_what_is_left_out():
+    def el(role, title, i):
+        return {"role": role, "title": title, "x": 10, "y": 4 * i, "w": 60, "h": 4}
+
+    screen = [
+        *(el("row", f"file {i}", i) for i in range(100)),
+        *(el("button", "Copy", 100 + i) for i in range(60)),
+        *(el("button", "", 160 + i) for i in range(20)),
+        *(el("button", f"Action {i}", 180 + i) for i in range(40)),
+        el("field", "Ask for follow-up changes", 230),
+    ]
+    text, entries = ScreenList().build(screen)
+    named = [e.name for e in entries.values()]
+    assert len(entries) == LIST_MAX_LINES and len(text) <= LIST_MAX_CHARS
+    assert {f"Action {i}" for i in range(40)} <= set(named) and named[-1] == "Ask for follow-up changes"
+    assert named[0] == "file 0" and named.index("Action 0") > named.index("Copy")  # still in screen order
+    assert text.splitlines()[-1].startswith("(71 more on screen are not listed")
+    assert "more on screen" not in ScreenList().build(screen[:50])[0]
+
+
+def test_what_a_full_list_leaves_out_is_still_clicked_by_name():
+    screen = [{"role": "link", "title": f"Story {i}", "x": 10, "y": 4 * i, "w": 60, "h": 4} for i in range(260)]
+    assert "Story 255" not in ScreenList().build(screen)[0]
+
+    async def query():
+        return screen
+
+    found = asyncio.run(Resolver(query, None, lambda: None).find("Story 255", wait_s=0))
+    assert (found.x, found.y) == (40, 1022)
+
+
+def test_a_field_in_a_plain_page_has_no_panel():
+    page = [e for e in editor(3) if e["title"] in ("jump-master - Antigravity IDE", "Message input")]
+    assert "in panel" not in ScreenList().build(page)[0]

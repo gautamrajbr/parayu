@@ -24,7 +24,7 @@ from typing import Any, Awaitable, Callable
 
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, element_name, element_role, parse_line, quote
-from ..elements import ACTIONABLE, FRONT_NOT_ANSWERING, PROMPT_VALUE_CHARS, ElementStore, ElementTable
+from ..elements import ACTIONABLE, FRONT_NOT_ANSWERING, PROMPT_VALUE_CHARS, ElementStore, ElementTable, most_useful
 from ..providers.base import Message
 from ..types import Frame
 
@@ -242,8 +242,66 @@ def _target_words(target: str) -> tuple[list[str], set[str] | None, int | None]:
     return content, roles, ordinal
 
 
+# "the Codex chat box": words that name a box to type in, not whose it is.
+CHAT_WORDS = {"chat", "message", "prompt", "text", "input", "box", "field", "textbox"}
+BOX_WORDS = {"input", "box", "field", "textbox"}  # only ever something to type in
+# Each has a chat box of its own, and several can be open at once.
+ASSISTANTS = {"codex", "claude", "chatgpt", "gemini", "copilot", "cursor", "antigravity"}
+
+
+def panel_field(target: str, candidates: list[dict]) -> tuple[bool, dict | None]:
+    """Whether `target` names the box to type in of a panel on screen, and
+    that box. "Codex chat box" is the field in the panel "Codex", whatever
+    the field's own name is, and never a line of a chat that has those words.
+    (True, None): the panel is there and its box is not listed, or there are
+    several."""
+    toks = words(target)
+    if not CHAT_WORDS & set(toks) or any(t in ROLE_WORDS and ROLE_WORDS[t] is not TEXT_ROLES for t in toks):
+        return False, None
+    whose = [t for t in toks if t not in CHAT_WORDS and t not in STOP and t not in ROLE_WORDS]
+    if not whose:
+        return False, None
+
+    def meant(name: str) -> bool:
+        panel = words(name)
+        return bool(panel) and (set(whose) <= set(panel) or "".join(whose) == "".join(panel))  # "code x" is Codex
+
+    documents = panel_documents(candidates)
+    if not any(meant(name) for name, _ in documents):
+        return False, None
+    hits = [
+        c
+        for c in candidates
+        if c.get("role") in TEXT_ROLES
+        and not c.get("side")
+        and _usable(c)
+        and any(map(meant, panel_names(c, documents)))
+    ]
+    # A dropdown beside it ("Switch model") is typed in only when nothing else is there.
+    hits = [c for c in hits if c.get("role") not in ("combobox", "AXComboBox")] or hits
+    return True, hits[0] if len(hits) == 1 else None
+
+
+def not_that_chat(target: str, c: dict) -> bool:
+    """`target` names an assistant's chat box and `c` is surely not it: a
+    browser's address bar ("chatgpt.com/..." has the word chat), or a field
+    that does not name that assistant. Text typed there goes to the wrong place."""
+    toks = set(words(target))
+    named = ASSISTANTS & toks
+    if not named or not CHAT_WORDS & toks:
+        return False
+    if c.get("role") not in TEXT_ROLES:
+        # A line of a chat about it ("click the Codex chat box and type hello").
+        return bool(BOX_WORDS & toks) and not any(ROLE_WORDS.get(t, TEXT_ROLES) is not TEXT_ROLES for t in toks)
+    return address_bar(c) or not named & _word_set(candidate_text(c))
+
+
 def match_ax(target: str, candidates: list[dict], threshold: float = 0.5) -> tuple[dict, float] | None:
     """Best AX candidate for a description, with ordinals ("second result")."""
+    asked, field = panel_field(target, candidates)
+    if asked:
+        return (field, 1.0) if field is not None else None
+    candidates = [c for c in candidates if not not_that_chat(target, c)]
     content, roles, ordinal = _target_words(target)
     scored = [(score_candidate(content, roles, c), c) for c in candidates]
     scored = [(s, c) for s, c in scored if s > 0]
@@ -480,6 +538,9 @@ LIST_NAME_CHARS = PROMPT_VALUE_CHARS  # 60
 # more. The name of a control is cut as before.
 LIST_TEXT_CHARS = 240
 LIST_CUT_MARK = "\u2026"
+# The last line of a list that could not hold everything on screen.
+LIST_MORE = '({n} more on screen are not listed. To use one, name it: click @"its name")'
+LIST_MORE_CHARS = 80
 LIST_KEEP = 5  # lists sent that a number is still looked up in
 # Off until it is measured against a real Live model: every accuracy and speed
 # figure we have was taken with whole lists, and a model that has to apply
@@ -689,16 +750,67 @@ def in_page(c: dict, pages: list[tuple[int, int, int, int]]) -> bool:
     return any(px <= x < px + pw and py <= y < py + ph for px, py, pw, ph in pages)
 
 
+def panel_documents(elements: list[dict]) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """Name and rectangle of each named document inside a window's own, the
+    outer ones first as listed. A window's own is about as large as the
+    largest (an editor can have two windows open). Chromium calls the frames
+    between them RootWebArea: that names nothing."""
+    out = []
+    for c in elements:
+        if isinstance(c, dict) and element_role(c) == "document" and (r := rect_of(c)):
+            name = element_name(c).strip()
+            if name and name != "RootWebArea":
+                out.append((name, r))
+    largest = max((r[2] * r[3] for _, r in out), default=0)
+    out = [(name, r) for name, r in out if r[2] * r[3] < 0.9 * largest]
+    return _claude_panels(out, elements)
+
+
+def _claude_panels(documents: list[tuple[str, tuple[int, int, int, int]]], elements: list[dict]) -> list:
+    """Claude Code names its panel after the chat in it ("Where is the exe to
+    run") and its field "Message input", so nothing in it says Claude. The
+    editor's own controls do ("Claude Code: Open"): with one of them there,
+    the panel with that field is listed as "Claude Code" first. A chat title
+    that names another assistant ("fix the codex chat") is left out."""
+    if not any(element_role(c) in ("button", "tab") and "claude code" in element_name(c).lower() for c in elements):
+        return documents
+    # Another assistant's box can have the same name (Antigravity's, in its
+    # panels "Agent" and "Antigravity").
+    others = [d for d in documents if d[0].lower() in ASSISTANTS]
+    fields = [
+        c
+        for c in elements
+        if c.get("role") in TEXT_ROLES and element_name(c) == "Message input" and not panel_names(c, others)
+    ]
+    out = []
+    for d in documents:
+        if any(panel_names(c, [d]) for c in fields):
+            out.append(("Claude Code", d[1]))
+            if ASSISTANTS & set(words(d[0])):
+                continue
+        out.append(d)
+    return out
+
+
+def panel_names(c: dict, documents: list[tuple[str, tuple[int, int, int, int]]]) -> list[str]:
+    """The panels a field is in, the outer one first: an editor shows each
+    extension's chat as a named document inside its own ("Codex"), while the
+    field's own name says only "Ask for follow-up changes"."""
+    x, y = centre(c)
+    return [name for name, (dx, dy, dw, dh) in documents if dx <= x < dx + dw and dy <= y < dy + dh]
+
+
 def _cut(text: str, limit: int) -> str:
     """`text` at most `limit` characters long, marked where it was cut."""
     return text if len(text) <= limit else text[:limit].rstrip() + LIST_CUT_MARK
 
 
-def list_line(n: int, c: dict, side: str = "", page: bool = False) -> str:
+def list_line(n: int, c: dict, side: str = "", page: bool = False, panel: str = "") -> str:
     """`#12 button "Send"`, with value, (disabled) and (in open menu) as
     ElementTable.lines writes them, and no coordinates. `side`: listed out
     of view, `#57 row "Zebra settings" (below, out of view)`. `page`: inside
-    a web page or document (LIST_PAGE_MARK), `#43 link "Jump" (in page)`."""
+    a web page or document (LIST_PAGE_MARK), `#43 link "Jump" (in page)`.
+    `panel`: `#80 field "Ask for follow-up changes" (in panel "Codex")`."""
     from ..safety.injection import looks_like_injection, sanitize_screen_text
 
     raw_name = element_name(c)
@@ -717,6 +829,8 @@ def list_line(n: int, c: dict, side: str = "", page: bool = False) -> str:
         line += f" (in open {c['layer']})"
     if page:
         line += " (in page)"
+    if panel and not looks_like_injection(panel):
+        line += f" (in panel {quote(sanitize_screen_text(panel)[:LIST_NAME_CHARS])})"
     if side:
         line += f" ({side}, out of view)"
     if looks_like_injection(raw_name) or (isinstance(raw_value, str) and looks_like_injection(raw_value)):
@@ -834,31 +948,42 @@ class ScreenList:
         element on screen out. `not_answering`: the app in front did not
         answer the client (its table's `front_unread`), so the list holds
         the taskbar alone; one line under the header says so, and the model
-        waits instead of acting on the taskbar or calling a control gone."""
+        waits instead of acting on the taskbar or calling a control gone.
+        A screen with more than a list holds gives its most useful elements
+        (elements.most_useful) and a last line that says how many are left out."""
         lines: list[str] = []
         entries: dict[int, ListEntry] = {}
         size = len(LIST_HEADER)
         pages = page_rects(elements)
         addresses = [] if LIST_ADDRESS_VALUE else [c["value"].strip() for c in elements if address_bar(c)]
-        for key, count, c in _keyed(elements):
-            if len(lines) >= LIST_MAX_LINES:
+        rows = [r for r in _keyed(elements) if not (addresses and repeats_address(r[2], addresses))]
+        documents = panel_documents([c for _, _, c in rows])
+        panels = {id(c): next(iter(panel_names(c, documents)), "") for _, _, c in rows if c.get("role") in TEXT_ROLES}
+        # What gets a line: everything, or the most useful of it.
+        shown, need, room = [], size, LIST_MAX_CHARS - LIST_MORE_CHARS
+        for i in most_useful([c for _, _, c in rows]):
+            key, _, c = rows[i]
+            n = self.numbers.get(key) or self.next_n + len(rows)  # no shorter than its number will be
+            need += 1 + len(list_line(n, c, page=in_page(c, pages), panel=panels.get(id(c), "")))
+            if len(shown) >= LIST_MAX_LINES or need > room:
                 break
-            if addresses and repeats_address(c, addresses):
-                continue
+            shown.append(i)
+        cut = len(shown) < len(rows)
+        for i in sorted(shown):
+            key, count, c = rows[i]
             n = self.numbers.get(key)
-            line = list_line(n or self.next_n, c, page=in_page(c, pages))
-            if size + 1 + len(line) > LIST_MAX_CHARS:
-                break
             if n is None:
                 n = self.next_n
                 self.next_n += 1
                 self.numbers[key] = n
+            line = list_line(n, c, page=in_page(c, pages), panel=panels.get(id(c), ""))
             x, y = centre(c)
             entries[n] = ListEntry(n, key[0], key[1], key[2], count, x, y)
             lines.append(line)
             size += 1 + len(line)
-        else:
-            # Only when everything on screen is in: the list was not cut.
+        if cut:
+            lines.append(LIST_MORE.format(n=len(rows) - len(shown)))
+        if not cut:  # everything on screen is in
             hidden: list[tuple[str, dict]] = []
             for key, count, c in _keyed_out_of_view(out_of_view(elements))[:LIST_OUT_OF_VIEW_MAX]:
                 if len(lines) + len(hidden) >= LIST_MAX_LINES:
@@ -1237,7 +1362,10 @@ class Resolver:
                 break
             await self._wait_for_retry(target, previous, min(AX_POLL_S, remaining), seq)
         # Here a miss is certain: the app's lists, before any model is asked.
-        readable = cands is not None and not getattr(cands, "final", False)
+        # A panel's box that is not listed is no list row and none of the
+        # elements the choice question has: only the picture shows it.
+        unlisted = bool(cands) and panel_field(target, cands)[0]
+        readable = cands is not None and not getattr(cands, "final", False) and not unlisted
         if virtual is not None and (weak is not None or readable):
             v = await virtual(target, weak[0] if weak is not None else None)
             if v is not None:
@@ -1263,7 +1391,7 @@ class Resolver:
             return self._found(c, "ax", t0, s)
         # The choice question is over the window's elements; a final answer
         # holds none of them (only the taskbar's, already matched by name).
-        if cands and self.chooser is not None and not getattr(cands, "final", False):
+        if cands and self.chooser is not None and not getattr(cands, "final", False) and not unlisted:
             c = await self._choose(target, cands)
             if c is not None:
                 self.stats["ax_choice"] += 1
