@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 from freefall.capture.ring import FrameRing
-from freefall.live.agent import ACT_DONE, LiveAgent
+from freefall.live.agent import ACT_DONE, ACT_IN_THE_WAY, LiveAgent
 from freefall.live.resolve import Resolver
 from freefall.types import Frame
 
@@ -123,5 +123,59 @@ def test_tool_act_skips_post_refresh_in_dry_run():
         assert res["ok"] is True
         assert "screen_changes" not in res
         assert "screen_changed" not in res
+
+    asyncio.run(run())
+
+
+def _delete_agent(*, box_after_s: float):
+    """A page whose Delete button brings up a question a moment after the
+    first frame that still looks the same, as Chrome does."""
+    page = [{"role": "button", "title": "Delete draft", "x": 10, "y": 10, "w": 90, "h": 24}]
+    asks = "This page says Delete the draft?"
+    box = [{"role": "button", "title": t, "x": x, "y": 90, "w": 60, "h": 24, "dialog": asks} for t, x in (("OK", 300), ("Cancel", 370))]
+    agent, _ = _make_agent([page, box], post_frame_changed=False)
+    agent.POST_ACT_WAIT_S, agent.POST_ACT_STILL_S = 0.2, 0.5
+    ring, act, sent = agent.s.ring, agent.s.live_act, []
+
+    async def late():
+        await asyncio.sleep(box_after_s)
+        ring.push(Frame(jpeg=b"f3", width=800, height=600, t=0.3, seq=ring.newest().seq + 1, changed=True))
+
+    async def live_act(lines):
+        sent.extend(lines)
+        if len(sent) > 1:
+            return [f"{lines[0]} (ok)"]
+        agent.late = asyncio.create_task(late())
+        return await act(lines)
+
+    agent.s.live_act = live_act
+    return agent, sent
+
+
+def test_a_question_that_comes_up_a_moment_after_the_click_is_in_the_result():
+    async def run():
+        agent, _ = _delete_agent(box_after_s=0.1)
+        await agent.refresh_list()
+        res = await agent.tool_act(["click #1"])
+        assert "screen_changed" not in res
+        assert 'button "OK" (in dialog "This page says Delete the draft?")' in res["screen_changes"]
+
+    asyncio.run(run())
+
+
+def test_return_never_answers_a_question_the_model_was_not_told_of():
+    # The user said no; the model saw nothing come up and pressed Return: OK.
+    async def run():
+        agent, sent = _delete_agent(box_after_s=0.8)
+        await agent.refresh_list()
+        first = await agent.tool_act(["click #1"])
+        assert first["screen_changed"] is False
+        await agent.late
+        await agent.refresh_list(force=True)  # the list sent beside the turn
+        res = await agent.tool_act(["press enter"])
+        assert res["ok"] is False and res["error"] == ACT_IN_THE_WAY and len(sent) == 1
+        assert "Delete the draft?" in res["screen_list"]
+        # Told now: it may answer, by the button or by the key.
+        assert (await agent.tool_act(["press enter"]))["ok"] is True and len(sent) == 2
 
     asyncio.run(run())

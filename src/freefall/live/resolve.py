@@ -23,7 +23,7 @@ from functools import lru_cache
 from typing import Any, Awaitable, Callable
 
 from ..capture.ring import FrameRing
-from ..commands import POINTER, Command, element_name, element_role, parse_line, quote
+from ..commands import POINTER, Command, element_dialog, element_name, element_role, parse_line, quote
 from ..elements import ACTIONABLE, FRONT_NOT_ANSWERING, PROMPT_VALUE_CHARS, ElementStore, ElementTable, most_useful
 from ..providers.base import Message
 from ..types import Frame
@@ -546,6 +546,7 @@ LIST_KEEP = 5  # lists sent that a number is still looked up in
 # figure we have was taken with whole lists, and a model that has to apply
 # changes to an earlier list in its head may pick the wrong number.
 LIST_DIFFS = False
+LIST_DIALOG_CHARS = 160  # of the text of a dialog, once per dialog
 DIFF_MIN_ENTRIES = 12  # small lists are already cheap; real apps (12+ controls) stream diffs
 DIFF_MAX_STREAK = 8    # resend a full list periodically so context compression never drifts
 # Worth acting on or reading. A document is the text area of an editor
@@ -805,12 +806,13 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + LIST_CUT_MARK
 
 
-def list_line(n: int, c: dict, side: str = "", page: bool = False, panel: str = "") -> str:
+def list_line(n: int, c: dict, side: str = "", page: bool = False, panel: str = "", says: str = "") -> str:
     """`#12 button "Send"`, with value, (disabled) and (in open menu) as
     ElementTable.lines writes them, and no coordinates. `side`: listed out
     of view, `#57 row "Zebra settings" (below, out of view)`. `page`: inside
     a web page or document (LIST_PAGE_MARK), `#43 link "Jump" (in page)`.
-    `panel`: `#80 field "Ask for follow-up changes" (in panel "Codex")`."""
+    `panel`: `#80 field "Ask for follow-up changes" (in panel "Codex")`.
+    `says`: what the dialog around it asks, `#9 button "OK" (in dialog "Delete the draft?")`."""
     from ..safety.injection import looks_like_injection, sanitize_screen_text
 
     raw_name = element_name(c)
@@ -825,7 +827,10 @@ def list_line(n: int, c: dict, side: str = "", page: bool = False, panel: str = 
         line += " = " + quote(_cut(value, LIST_TEXT_CHARS))
     if c.get("enabled") is False:
         line += " (disabled)"
-    if c.get("layer"):
+    if says and not looks_like_injection(says):
+        where = f"open {c['layer']}" if c.get("layer") else "dialog"
+        line += f" (in {where} {quote(_cut(sanitize_screen_text(says), LIST_DIALOG_CHARS))})"
+    elif c.get("layer"):
         line += f" (in open {c['layer']})"
     if page:
         line += " (in page)"
@@ -959,12 +964,17 @@ class ScreenList:
         rows = [r for r in _keyed(elements) if not (addresses and repeats_address(r[2], addresses))]
         documents = panel_documents([c for _, _, c in rows])
         panels = {id(c): next(iter(panel_names(c, documents)), "") for _, _, c in rows if c.get("role") in TEXT_ROLES}
+        # The question of each dialog, on the first line of what is in it.
+        says: dict[int, str] = {}
+        for _, _, c in rows:
+            if (asks := element_dialog(c)) and asks not in says.values():
+                says[id(c)] = asks
         # What gets a line: everything, or the most useful of it.
         shown, need, room = [], size, LIST_MAX_CHARS - LIST_MORE_CHARS
         for i in most_useful([c for _, _, c in rows]):
             key, _, c = rows[i]
             n = self.numbers.get(key) or self.next_n + len(rows)  # no shorter than its number will be
-            need += 1 + len(list_line(n, c, page=in_page(c, pages), panel=panels.get(id(c), "")))
+            need += 1 + len(list_line(n, c, page=in_page(c, pages), panel=panels.get(id(c), ""), says=says.get(id(c), "")))
             if len(shown) >= LIST_MAX_LINES or need > room:
                 break
             shown.append(i)
@@ -976,7 +986,7 @@ class ScreenList:
                 n = self.next_n
                 self.next_n += 1
                 self.numbers[key] = n
-            line = list_line(n, c, page=in_page(c, pages), panel=panels.get(id(c), ""))
+            line = list_line(n, c, page=in_page(c, pages), panel=panels.get(id(c), ""), says=says.get(id(c), ""))
             x, y = centre(c)
             entries[n] = ListEntry(n, key[0], key[1], key[2], count, x, y)
             lines.append(line)

@@ -58,7 +58,7 @@ from ..platforms import resolve_platform
 
 _PROMPT = """You are Jump Master, a voice and screen assistant on the user's {computer}. {sight}
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Do what was asked and stop there: never add a save, send, submit, close or enter the user did not ask for, not even when an earlier request ended with one. Keep spoken replies to a few words and never read out coordinates.
 
 The app sends you a numbered list of what is on screen ("[Screen list]"); it is context, not a request. To use a listed element, write its number: click #12. For anything not listed, write a short description: click @"blue Save button". Never write coordinates.
 
@@ -148,6 +148,7 @@ WAIT_FOR_LINE = (
     "new or changed as soon as the screen changes, to act on by number. When they asked for each or every one, "
     "end every such act with wait change 30 again until they say stop.\n"
 )
+CHANGES_HEADER = "Changed since the act: + new, ~ reads differently, - gone. The rest of the screen list is as before."
 # Text typed into a listed field that the field does not show after the act,
 # while something new came on screen during it (a dialog in the way).
 ACT_NOT_SHOWN = (
@@ -166,6 +167,9 @@ _TYPED = re.compile(r'^\s*type\s+"(.*)"\s*$', re.I | re.S)
 # Keys that work inside the field; any other may open a dialog on purpose.
 _FIELD_KEYS = re.compile(r"^\s*press\s+(ctrl\+a|backspace|delete|home|end|left|right)\s*$", re.I)
 _PRESS_LINE = re.compile(r"^\s*press\b", re.I)
+# What must not go into a dialog the model was not told of. Esc and the
+# shortcuts with a modifier answer no question.
+_BLIND_KEYS = re.compile(r"^\s*(type\b|press\s+(enter|return|space|tab|[a-z0-9])\s*$)", re.I)
 _SUBMITS = re.compile(r"^\s*press\s+(enter|return)\b", re.I)
 # A repeated act that ended on `wait change`: the wait did not run either.
 ACT_REPEATED_WATCH = " The wait did not run either: to keep watching, call act with the one line wait change 30."
@@ -1136,6 +1140,8 @@ class LiveAgent:
     # after this many quiet seconds, or after anything the user says, runs
     # (measured 17 December 2026: 30 of 30 repeated requests pressed exactly
     # once; "three times" and "again" still worked 5 of 5).
+    POST_ACT_WAIT_S = 0.30
+    POST_ACT_STILL_S = 0.70
     REPEAT_WINDOW_S = 8.0
     # Scrolling and arrow keys (_NAV_LINE): the short window, never restarted.
     NAV_REPEAT_WINDOW_S = 2.0
@@ -1708,6 +1714,8 @@ class LiveAgent:
             r.screen.record(text, entries, now, is_diff=(wire != text))
             self._list_reconnects = reconnects
             self._last_list_wire = wire
+            first = getattr(self, "_dialog_first", {})
+            self._dialog_first = {k: first.get(k, self.user_inputs) for k in self._dialogs(elements=elements)}
             self._list_t = now
             self._act_list_until = -1e9  # the one list an act is owed has gone out
             self.metrics.lists_sent += 1
@@ -3238,7 +3246,11 @@ class LiveAgent:
                 last_click_target: tuple[str, str] | None = None
                 # Dialogs that were up before the act are part of its plan;
                 # `into` is the place of the field the next text or key is for.
-                dialogs = self._dialogs()
+                untold = self._untold_dialogs()
+                dialogs = {k: v for k, v in self._dialogs().items() if k not in untold}
+                if untold and _BLIND_KEYS.match(batch[0]):
+                    # A key or text for what the model thinks is in front.
+                    return await self._stopped_by_dialog(done, ran)
                 into: tuple[int, int] | None = None
                 for i, line in enumerate(batch):
                     if waits[i] is not None:
@@ -3274,7 +3286,7 @@ class LiveAgent:
                         click_m = _CLICK_LINE.match(resolved)
                         place = tuple(int(v) for v in resolved.split()[1:3]) if click_m else into
                         if (
-                            ran
+                            (ran or untold)
                             and place is not None
                             and (click_m or _TEXT_LINE.match(resolved) or _PRESS_LINE.match(resolved))
                             and self._in_the_way(place, dialogs)
@@ -3392,31 +3404,7 @@ class LiveAgent:
                 and self.lists_ok
                 and self.resolver.screen.sent
             ):
-                # Closed-loop post-action perception: wait up to POST_ACT_WAIT_S
-                # (300 ms, covering the 250 ms native capture cadence) for the
-                # first post-action frame. Only emit screen_changed=False when a
-                # post-action frame was actually observed with changed=False.
-                wait_s = getattr(self, "POST_ACT_WAIT_S", 0.30)
-                after = await self.s.ring.wait_for(
-                    lambda f, seq=seq_before: f.seq > seq,
-                    wait_s,
-                )
-                frame_changed = after is not None and bool(after.changed)
-                list_changed = False
-                if frame_changed:
-                    try:
-                        list_changed = await self.refresh_list(force=True)
-                    except Exception as exc:
-                        errors = getattr(getattr(self, "metrics", None), "errors", None)
-                        if errors is not None:
-                            errors.append(f"screen list after act: {exc}"[:200])
-                if list_changed and getattr(self, "_last_list_wire", None):
-                    post_diff = self._last_list_wire
-                    post_changed = True
-                elif frame_changed:
-                    post_changed = True
-                elif after is not None and not after.changed and any(_CLICK_LINE.match(r_line) for r_line in ran):
-                    post_changed = False
+                post_diff, post_changed = await self._seen_after(seq_before, ran)
             not_shown = await self._not_shown(typed, shown_before) if typed and not planned else []
             if not_shown:
                 # The model is shown the screen as it is now, whole, with
@@ -3744,13 +3732,14 @@ class LiveAgent:
                 out.setdefault((element_role(c), element_name(c)), value if isinstance(value, str) else "")
         return out
 
-    def _dialogs(self, modal: bool = False) -> dict[tuple, tuple[int, int, int, int]]:
+    def _dialogs(self, modal: bool = False, elements: list[dict] | None = None) -> dict[tuple, tuple[int, int, int, int]]:
         """What sits in an open dialog now, with its place, from what is
         known: the client is not asked. `modal`: only in one that is known to
         take all input (`layer`); a page's own dialog, and a browser's alert,
         only have the text around them."""
         r = getattr(self, "resolver", None)
-        elements = r.known(fresh_s=1.0) if r is not None else None
+        if elements is None and r is not None:
+            elements = r.known(fresh_s=1.0)
         return {
             (element_role(c), element_name(c)): rect
             for c in elements or []
@@ -3782,10 +3771,64 @@ class LiveAgent:
         try:
             await self.refresh_list(force=True)
         except Exception as exc:
-            self.metrics.errors.append(f"screen list after act: {exc}"[:200])
+            self._note_error(f"screen list after act: {exc}")
+        self._told_dialogs = set(self._dialogs())
         if self.resolver.screen.last_text:
             result["screen_list"] = self.resolver.screen.last_text
         return result
+
+    async def _seen_after(self, seq: int, ran: list[str]) -> tuple[str | None, bool | None]:
+        """What an act did to the screen: (the lines of the list that changed
+        or None, whether the screen changed or None when nobody can say).
+
+        The first frame after the act is waited for POST_ACT_WAIT_S (the
+        client captures every 250 ms). After a click or a key a frame that
+        looks the same is not the answer yet: a browser's "Delete the draft?"
+        came 30 ms after the model was told that nothing had changed, and it
+        pressed Return into it. So "unchanged" is said only once the screen
+        stayed the same for POST_ACT_STILL_S."""
+        ring, clock = self.s.ring, time.perf_counter
+        acted = any(_CLICK_LINE.match(x) or _PRESS_LINE.match(x) for x in ran)
+        t0 = clock()
+        until = t0 + self.POST_ACT_WAIT_S
+        still = t0 + (max(self.POST_ACT_STILL_S, self.POST_ACT_WAIT_S) if acted else self.POST_ACT_WAIT_S)
+        before = self.resolver.screen.lines_of(self.resolver.screen.last_text)
+        framed = moved = False
+        while True:
+            f = await ring.wait_for(lambda f, seq=seq: f.seq > seq, max(0.0, (still if framed else until) - clock()))
+            if f is None:
+                break
+            framed, seq = True, f.seq
+            if not f.changed:
+                continue
+            moved = True
+            try:
+                await self.refresh_list(force=True)
+            except Exception as exc:
+                self._note_error(f"screen list after act: {exc}")
+            now = self.resolver.screen.lines_of(self.resolver.screen.last_text)
+            if changes := ScreenList.changed_lines(before, now):
+                self._told_dialogs = set(self._dialogs())
+                whole = self.resolver.screen.last_text
+                text = "\n".join([CHANGES_HEADER, *changes])
+                return (text if len(text) < 0.6 * len(whole) else whole), True
+        if moved:
+            return None, True
+        clicked = any(_CLICK_LINE.match(x) for x in ran)
+        return None, (False if framed and clicked else None)
+
+    def _note_error(self, text: str) -> None:
+        errors = getattr(getattr(self, "metrics", None), "errors", None)
+        if errors is not None:
+            errors.append(text[:200])
+
+    def _untold_dialogs(self) -> set:
+        """What sits in a dialog that came up since the user last spoke and
+        that no result has told the model of. A list sent beside the turn has
+        it, but the model answers the result it is waiting for."""
+        first = getattr(self, "_dialog_first", {})
+        told = getattr(self, "_told_dialogs", set())
+        return {k for k in self._dialogs() if first.get(k, -1) == self.user_inputs and k not in told}
 
     async def _not_shown(self, typed: list[dict], before: dict[tuple[str, str], str]) -> list[dict]:
         """The typed texts that did not land: the field holds what it held
